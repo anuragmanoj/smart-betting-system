@@ -183,6 +183,7 @@ pub enum DomainError {
     InvalidOdds(&'static str, f64),
     InvalidProbability(&'static str, f64),
     ProbabilitySumMismatch(f64),
+    InvalidTolerance(f64),
     InvalidKellyFraction(f64),
     InvalidMaxStakePct(f64),
     InvalidBankroll(f64),
@@ -217,6 +218,9 @@ impl fmt::Display for DomainError {
             }
             Self::ProbabilitySumMismatch(sum) => {
                 write!(f, "probabilities must sum to 1.0 (got {sum})")
+            }
+            Self::InvalidTolerance(tol) => {
+                write!(f, "tolerance must be finite and >= 0.0, got {tol}")
             }
             Self::InvalidKellyFraction(val) => {
                 write!(
@@ -291,6 +295,9 @@ impl MarketOdds {
 impl OutcomeProbs {
     /// Validate finite probabilities in `[0.0, 1.0]` summing to `1.0` within `tol`.
     pub fn validate(&self, tol: f64) -> Result<(), DomainError> {
+        if !tol.is_finite() || tol < 0.0 {
+            return Err(DomainError::InvalidTolerance(tol));
+        }
         for (label, val) in [
             ("home", self.home),
             ("draw", self.draw),
@@ -495,5 +502,17 @@ mod tests {
         }
         .validate(1e-6)
         .is_err());
+        let zeros = OutcomeProbs {
+            home: 0.0,
+            draw: 0.0,
+            away: 0.0,
+        };
+        for bad_tol in [f64::NAN, f64::INFINITY, -1e-6] {
+            assert_eq!(
+                zeros.validate(bad_tol).unwrap_err().to_string(),
+                format!("tolerance must be finite and >= 0.0, got {bad_tol}")
+            );
+            assert!(p.validate(bad_tol).is_err());
+        }
     }
 }
