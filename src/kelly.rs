@@ -190,7 +190,10 @@ pub struct SimSummary {
 }
 
 /// Simulate sequential virtual wagering under strict fractional Kelly and bankroll caps.
-pub fn simulate_bankroll(events: &[SimEvent], config: &SimConfig) -> Result<SimSummary, DomainError> {
+pub fn simulate_bankroll(
+    events: &[SimEvent],
+    config: &SimConfig,
+) -> Result<SimSummary, DomainError> {
     config.validate()?;
     let mut bankroll = config.initial_bankroll;
     let mut peak = bankroll;
@@ -286,4 +289,122 @@ pub fn simulate_bankroll(events: &[SimEvent], config: &SimConfig) -> Result<SimS
         log_loss,
         steps,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multiplicative_and_shin_devig_behave_as_expected() {
+        // Favorite-heavy market with ~5% overround.
+        let odds = MarketOdds {
+            home: 1.50,
+            draw: 4.50,
+            away: 7.50,
+        };
+        let pm = devig_multiplicative(&odds).unwrap();
+        let (ps, z) = devig_shin(&odds).unwrap();
+        assert!(pm.validate(1e-9).is_ok());
+        assert!(ps.validate(1e-9).is_ok());
+        assert!(z > 0.0 && z < 0.2);
+        // Shin removes relatively more margin from the longshot than multiplicative.
+        assert!(ps.away < pm.away);
+        assert!(ps.home > pm.home);
+    }
+
+    #[test]
+    fn shin_handles_zero_and_negative_overround() {
+        let fair = MarketOdds {
+            home: 2.0,
+            draw: 4.0,
+            away: 4.0,
+        };
+        let (pf, zf) = devig_shin(&fair).unwrap();
+        assert_eq!(zf, 0.0);
+        assert!((pf.home - 0.5).abs() < 1e-12);
+
+        let arb = MarketOdds {
+            home: 2.5,
+            draw: 4.5,
+            away: 4.5,
+        };
+        let (pa, za) = devig_shin(&arb).unwrap();
+        assert_eq!(za, 0.0);
+        assert!(pa.validate(1e-9).is_ok());
+    }
+
+    #[test]
+    fn kelly_enforces_caps_and_zeroes_non_positive_edge() {
+        let cfg = SimConfig::virtual_default(1000.0);
+        // Negative EV -> 0
+        assert_eq!(kelly_fraction_single(0.4, 2.0, &cfg).unwrap(), 0.0);
+        // Invalid odds -> 0
+        assert_eq!(kelly_fraction_single(0.8, 1.0, &cfg).unwrap(), 0.0);
+        assert_eq!(kelly_fraction_single(0.8, 0.9, &cfg).unwrap(), 0.0);
+        // Huge edge capped at max_stake_pct
+        assert_eq!(
+            kelly_fraction_single(0.95, 3.0, &cfg).unwrap(),
+            cfg.max_stake_pct
+        );
+
+        // Arbitrage odds where multiple selections have positive edge: combined sum <= max_stake_pct
+        let arb_odds = MarketOdds {
+            home: 4.0,
+            draw: 4.0,
+            away: 4.0,
+        };
+        let p = OutcomeProbs {
+            home: 0.4,
+            draw: 0.35,
+            away: 0.25,
+        };
+        let fracs = kelly_fractions_1x2(&p, &arb_odds, &cfg).unwrap();
+        assert!(fracs.iter().sum::<f64>() <= cfg.max_stake_pct + 1e-12);
+    }
+
+    #[test]
+    fn bankroll_simulator_tracks_drawdown_and_respects_caps() {
+        let cfg = SimConfig {
+            max_stake_pct: 0.10,
+            kelly_fraction: 0.5,
+            ..SimConfig::virtual_default(500.0)
+        };
+        let events = vec![
+            SimEvent {
+                model_probs: OutcomeProbs {
+                    home: 0.6,
+                    draw: 0.2,
+                    away: 0.2,
+                },
+                odds: MarketOdds {
+                    home: 2.1,
+                    draw: 3.6,
+                    away: 3.9,
+                },
+                outcome: Outcome::Away,
+                devig: DevigMethod::Shin,
+            },
+            SimEvent {
+                model_probs: OutcomeProbs {
+                    home: 0.55,
+                    draw: 0.25,
+                    away: 0.20,
+                },
+                odds: MarketOdds {
+                    home: 2.2,
+                    draw: 3.5,
+                    away: 3.8,
+                },
+                outcome: Outcome::Home,
+                devig: DevigMethod::Multiplicative,
+            },
+        ];
+        let summary = simulate_bankroll(&events, &cfg).unwrap();
+        assert_eq!(summary.steps.len(), 2);
+        assert!(summary.max_drawdown > 0.0 && summary.max_drawdown < 1.0);
+        assert!(summary.final_bankroll > 0.0);
+        assert!(summary.steps[0].total_stake <= 500.0 * 0.10 + 1e-12);
+        assert!(summary.brier_score > 0.0 && summary.log_loss > 0.0);
+    }
 }
