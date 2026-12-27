@@ -1,4 +1,4 @@
-//! Local stdin/stdout JSON CLI for the simulation-only Dixon-Coles & Kelly engine.
+//! Local stdin/stdout JSON CLI for simulation-only sports forecasting.
 
 #![forbid(unsafe_code)]
 
@@ -102,7 +102,7 @@ fn run(args: &[String]) -> Result<String, String> {
     let cmd = args
         .get(1)
         .map(String::as_str)
-        .ok_or_else(|| "usage: smart-betting-system <fit|predict|simulate>".to_owned())?;
+        .ok_or_else(|| "usage: smart-betting-system <fit|predict|simulate|backtest>".to_owned())?;
     if args.len() > 2 {
         return Err("unexpected extra arguments; pass JSON payload on stdin".to_owned());
     }
@@ -111,8 +111,12 @@ fn run(args: &[String]) -> Result<String, String> {
         "fit" => run_fit(&input),
         "predict" => run_predict(&input),
         "simulate" => run_simulate(&input),
+        "backtest" => parse_json(&input)
+            .and_then(|value| smart_betting_system::backtest::run(&value))
+            .and_then(|report| report.to_json_string())
+            .map_err(|e| e.to_string()),
         other => Err(format!(
-            "unknown subcommand '{other}' (expected fit, predict, or simulate)"
+            "unknown subcommand '{other}' (expected fit, predict, simulate, or backtest)"
         )),
     }
 }

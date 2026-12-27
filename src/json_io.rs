@@ -37,6 +37,12 @@ impl fmt::Display for JsonError {
 
 impl std::error::Error for JsonError {}
 
+impl From<DomainError> for JsonError {
+    fn from(error: DomainError) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl JsonValue {
     /// Return object map reference if this value is an object.
     pub fn as_object(&self) -> Result<&BTreeMap<String, JsonValue>, JsonError> {
@@ -384,7 +390,9 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             self.expect(b':')?;
             let val = self.parse_value(depth)?;
-            map.insert(key, val);
+            if map.insert(key, val).is_some() {
+                return Err(JsonError("duplicate JSON object key".into()));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => {
@@ -462,13 +470,16 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn req<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> Result<&'a JsonValue, JsonError> {
+pub(crate) fn req<'a>(
+    obj: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<&'a JsonValue, JsonError> {
     obj.get(key)
         .ok_or_else(|| JsonError(format!("missing required field '{key}'")))
 }
 
 fn map_domain<T>(res: Result<T, DomainError>) -> Result<T, JsonError> {
-    res.map_err(|e| JsonError(e.to_string()))
+    res.map_err(JsonError::from)
 }
 
 fn to_u32(val: &JsonValue, field: &str) -> Result<u32, JsonError> {
