@@ -1,0 +1,242 @@
+//! Core domain types and simulation-only safety invariants.
+
+use std::fmt;
+
+/// Maximum fraction of bankroll allowed on any single fixture or combined event.
+pub const MAX_ALLOWED_STAKE_PCT: f64 = 0.25;
+
+/// Strict open-interval bound on Dixon-Coles low-score correlation parameter `rho`.
+pub const MAX_RHO_ABS: f64 = 0.99;
+
+/// Identifier for a team indexed within a league model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct TeamId(pub u32);
+
+/// Completed historical match with recency offset in days.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Match {
+    pub home: TeamId,
+    pub away: TeamId,
+    pub home_goals: u8,
+    pub away_goals: u8,
+    pub days_ago: f64,
+}
+
+/// Upcoming fixture pairing for 1X2 probability inference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fixture {
+    pub home: TeamId,
+    pub away: TeamId,
+}
+
+/// Decimal 1X2 market odds (each must be strictly greater than `1.0`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MarketOdds {
+    pub home: f64,
+    pub draw: f64,
+    pub away: f64,
+}
+
+impl MarketOdds {
+    /// Return odds in `[home, draw, away]` order.
+    #[must_use]
+    pub fn as_array(&self) -> [f64; 3] {
+        [self.home, self.draw, self.away]
+    }
+}
+
+/// Discrete 1X2 match outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Outcome {
+    Home,
+    Draw,
+    Away,
+}
+
+impl Outcome {
+    /// Parse canonical outcome name (`"home"`, `"draw"`, `"away"`).
+    pub fn parse(raw: &str) -> Result<Self, DomainError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "home" | "h" | "1" => Ok(Self::Home),
+            "draw" | "d" | "x" => Ok(Self::Draw),
+            "away" | "a" | "2" => Ok(Self::Away),
+            other => Err(DomainError::InvalidOutcome(other.to_owned())),
+        }
+    }
+
+    /// Return the canonical string representation.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Home => "home",
+            Self::Draw => "draw",
+            Self::Away => "away",
+        }
+    }
+
+    /// Return index in `[home, draw, away]` arrays.
+    #[must_use]
+    pub fn index(&self) -> usize {
+        match self {
+            Self::Home => 0,
+            Self::Draw => 1,
+            Self::Away => 2,
+        }
+    }
+}
+
+/// Normalized 1X2 outcome probabilities.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OutcomeProbs {
+    pub home: f64,
+    pub draw: f64,
+    pub away: f64,
+}
+
+impl OutcomeProbs {
+    /// Return probabilities in `[home, draw, away]` order.
+    #[must_use]
+    pub fn as_array(&self) -> [f64; 3] {
+        [self.home, self.draw, self.away]
+    }
+
+    /// Construct from `[home, draw, away]`.
+    #[must_use]
+    pub fn from_array(p: [f64; 3]) -> Self {
+        Self {
+            home: p[0],
+            draw: p[1],
+            away: p[2],
+        }
+    }
+}
+
+/// Fitted Dixon-Coles bivariate Poisson model parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DixonColesParams {
+    pub attack: Vec<f64>,
+    pub defense: Vec<f64>,
+    pub home_adv: f64,
+    pub rho: f64,
+}
+
+/// Execution mode locked exclusively to virtual simulation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ExecutionMode {
+    #[default]
+    VirtualOnly,
+}
+
+impl ExecutionMode {
+    /// Parse an execution mode string, rejecting any live or real-money mode.
+    pub fn parse(raw: &str) -> Result<Self, SimulationOnlyError> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "virtual" | "virtual_only" | "virtualonly" | "sim" | "simulation" => {
+                Ok(Self::VirtualOnly)
+            }
+            other => Err(SimulationOnlyError {
+                requested_mode: other.to_owned(),
+            }),
+        }
+    }
+
+    /// Return the canonical serialized name.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::VirtualOnly => "virtual_only",
+        }
+    }
+}
+
+/// Configuration for fractional Kelly virtual bankroll simulation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimConfig {
+    pub mode: ExecutionMode,
+    pub kelly_fraction: f64,
+    pub max_stake_pct: f64,
+    pub initial_bankroll: f64,
+}
+
+/// Typed error returned whenever a non-virtual or real-money mode is requested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SimulationOnlyError {
+    pub requested_mode: String,
+}
+
+impl fmt::Display for SimulationOnlyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "simulation-only engine rejected mode '{}' (only 'virtual_only' is permitted)",
+            self.requested_mode
+        )
+    }
+}
+
+impl std::error::Error for SimulationOnlyError {}
+
+/// Errors produced by domain invariant validation.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DomainError {
+    SimulationOnly(SimulationOnlyError),
+    InvalidOdds(&'static str, f64),
+    InvalidProbability(&'static str, f64),
+    ProbabilitySumMismatch(f64),
+    InvalidKellyFraction(f64),
+    InvalidMaxStakePct(f64),
+    InvalidBankroll(f64),
+    InvalidStake(f64),
+    InvalidDaysAgo(f64),
+    SameTeamMatch(u32),
+    InvalidParams(&'static str),
+    InvalidOutcome(String),
+}
+
+impl From<SimulationOnlyError> for DomainError {
+    fn from(err: SimulationOnlyError) -> Self {
+        Self::SimulationOnly(err)
+    }
+}
+
+impl fmt::Display for DomainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SimulationOnly(err) => write!(f, "{err}"),
+            Self::InvalidOdds(label, val) => {
+                write!(f, "invalid decimal odds for {label}: {val} (must be finite and > 1.0)")
+            }
+            Self::InvalidProbability(label, val) => {
+                write!(f, "invalid probability for {label}: {val} (must be in [0.0, 1.0])")
+            }
+            Self::ProbabilitySumMismatch(sum) => {
+                write!(f, "probabilities must sum to 1.0 (got {sum})")
+            }
+            Self::InvalidKellyFraction(val) => {
+                write!(f, "kelly_fraction must be finite and in (0.0, 1.0], got {val}")
+            }
+            Self::InvalidMaxStakePct(val) => {
+                write!(
+                    f,
+                    "max_stake_pct must be finite and in (0.0, {MAX_ALLOWED_STAKE_PCT}], got {val}"
+                )
+            }
+            Self::InvalidBankroll(val) => {
+                write!(f, "initial_bankroll must be finite and > 0.0, got {val}")
+            }
+            Self::InvalidStake(val) => {
+                write!(f, "stake must be finite and within [0.0, bankroll * max_stake_pct], got {val}")
+            }
+            Self::InvalidDaysAgo(val) => {
+                write!(f, "days_ago must be finite and >= 0.0, got {val}")
+            }
+            Self::SameTeamMatch(id) => {
+                write!(f, "match home and away teams must differ (team id {id})")
+            }
+            Self::InvalidParams(msg) => write!(f, "invalid model parameters: {msg}"),
+            Self::InvalidOutcome(raw) => write!(f, "invalid outcome: '{raw}'"),
+        }
+    }
+}
+
+impl std::error::Error for DomainError {}
