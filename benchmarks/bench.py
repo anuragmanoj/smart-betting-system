@@ -152,7 +152,7 @@ def _nll_and_grad(
         t10 = 1.0 + mu * rho
         t01 = 1.0 + lam * rho
         t11 = 1.0 - rho
-        if t00 <= MIN_TAU or t10 <= MIN_TAU or t01 <= MIN_TAU or t11 <= MIN_TAU:
+        if not all(math.isfinite(t) and t > MIN_TAU for t in (t00, t10, t01, t11)):
             return math.inf, [0.0] * dim
 
         pois_ll = (
@@ -530,6 +530,15 @@ def run_benchmark(verify: bool, write_results: bool) -> dict[str, Any]:
     }
 
     if verify:
+        nan_nll, _ = _nll_and_grad(
+            [0.0, 0.0, 0.0, 0.0, 0.0, math.nan],
+            [{"home": 0, "away": 1, "home_goals": 0, "away_goals": 0, "days_ago": 0.0}],
+            2,
+            0.0,
+            0.0,
+        )
+        if not math.isinf(nan_nll):
+            raise AssertionError("NaN rho was not rejected by _nll_and_grad")
         if max_prob_diff > 1e-6:
             raise AssertionError(
                 f"1X2 probability parity exceeded 1e-6: {max_prob_diff:.3e}"
