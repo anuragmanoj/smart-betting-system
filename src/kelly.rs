@@ -1,6 +1,6 @@
 //! Market overround devigging, fractional Kelly sizing, and virtual bankroll simulation.
 
-use crate::domain::{DomainError, MarketOdds, OutcomeProbs};
+use crate::domain::{DomainError, MarketOdds, Outcome, OutcomeProbs, SimConfig};
 
 /// Method used to strip bookmaker overround from 1X2 decimal odds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -98,4 +98,192 @@ pub fn devig_odds(odds: &MarketOdds, method: DevigMethod) -> Result<OutcomeProbs
         DevigMethod::Multiplicative => devig_multiplicative(odds),
         DevigMethod::Shin => Ok(devig_shin(odds)?.0),
     }
+}
+
+/// Compute capped fractional Kelly bankroll fraction for a single outcome.
+///
+/// Returns `0.0` when odds `<= 1.0`, probability is non-positive, edge is non-positive,
+/// or inputs are non-finite.
+pub fn kelly_fraction_single(
+    prob: f64,
+    decimal_odds: f64,
+    config: &SimConfig,
+) -> Result<f64, DomainError> {
+    config.validate()?;
+    if !prob.is_finite()
+        || !decimal_odds.is_finite()
+        || prob <= 0.0
+        || prob > 1.0
+        || decimal_odds <= 1.0
+    {
+        return Ok(0.0);
+    }
+    let b = decimal_odds - 1.0;
+    let raw = (prob * decimal_odds - 1.0) / b;
+    if !raw.is_finite() || raw <= 0.0 {
+        return Ok(0.0);
+    }
+    Ok((config.kelly_fraction * raw).min(config.max_stake_pct))
+}
+
+/// Compute fractional Kelly fractions for `[home, draw, away]`, guaranteeing
+/// each entry is in `[0.0, max_stake_pct]` and `sum(f_k) <= max_stake_pct`.
+pub fn kelly_fractions_1x2(
+    probs: &OutcomeProbs,
+    odds: &MarketOdds,
+    config: &SimConfig,
+) -> Result<[f64; 3], DomainError> {
+    config.validate()?;
+    probs.validate(1e-6)?;
+    odds.validate()?;
+
+    let p = probs.as_array();
+    let o = odds.as_array();
+    let mut fracs = [
+        kelly_fraction_single(p[0], o[0], config)?,
+        kelly_fraction_single(p[1], o[1], config)?,
+        kelly_fraction_single(p[2], o[2], config)?,
+    ];
+    let total = fracs[0] + fracs[1] + fracs[2];
+    if total > config.max_stake_pct {
+        let scale = config.max_stake_pct / total;
+        for f in &mut fracs {
+            *f *= scale;
+        }
+    }
+    Ok(fracs)
+}
+
+/// Input event for sequential virtual bankroll simulation.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimEvent {
+    pub model_probs: OutcomeProbs,
+    pub odds: MarketOdds,
+    pub outcome: Outcome,
+    pub devig: DevigMethod,
+}
+
+/// Per-event ledger record emitted by the virtual bankroll simulator.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SimStep {
+    pub index: usize,
+    pub fair_probs: OutcomeProbs,
+    pub stake_fracs: [f64; 3],
+    pub total_stake: f64,
+    pub pnl: f64,
+    pub bankroll_after: f64,
+}
+
+/// Aggregate summary metrics for a virtual bankroll simulation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SimSummary {
+    pub initial_bankroll: f64,
+    pub final_bankroll: f64,
+    pub total_staked: f64,
+    pub net_profit: f64,
+    pub roi: f64,
+    pub max_drawdown: f64,
+    pub bets_placed: usize,
+    pub brier_score: f64,
+    pub log_loss: f64,
+    pub steps: Vec<SimStep>,
+}
+
+/// Simulate sequential virtual wagering under strict fractional Kelly and bankroll caps.
+pub fn simulate_bankroll(events: &[SimEvent], config: &SimConfig) -> Result<SimSummary, DomainError> {
+    config.validate()?;
+    let mut bankroll = config.initial_bankroll;
+    let mut peak = bankroll;
+    let mut max_drawdown = 0.0_f64;
+    let mut total_staked = 0.0_f64;
+    let mut bets_placed = 0_usize;
+    let mut brier_sum = 0.0_f64;
+    let mut log_loss_sum = 0.0_f64;
+    let mut steps = Vec::with_capacity(events.len());
+
+    for (index, event) in events.iter().enumerate() {
+        event.model_probs.validate(1e-6)?;
+        let fair_probs = devig_odds(&event.odds, event.devig)?;
+        let stake_fracs = if bankroll > 0.0 {
+            kelly_fractions_1x2(&event.model_probs, &event.odds, config)?
+        } else {
+            [0.0; 3]
+        };
+
+        let max_stake = bankroll * config.max_stake_pct;
+        let mut stakes = [
+            (bankroll * stake_fracs[0]).clamp(0.0, max_stake),
+            (bankroll * stake_fracs[1]).clamp(0.0, max_stake),
+            (bankroll * stake_fracs[2]).clamp(0.0, max_stake),
+        ];
+        let mut event_stake = stakes[0] + stakes[1] + stakes[2];
+        if event_stake > max_stake && event_stake > 0.0 {
+            let scale = max_stake / event_stake;
+            for s in &mut stakes {
+                *s *= scale;
+            }
+            event_stake = stakes[0] + stakes[1] + stakes[2];
+        }
+        config.validate_stake(event_stake, bankroll)?;
+
+        let out_idx = event.outcome.index();
+        let odds_arr = event.odds.as_array();
+        let payout = stakes[out_idx] * odds_arr[out_idx];
+        let pnl = payout - event_stake;
+        if event_stake > 0.0 {
+            bets_placed += 1;
+            total_staked += event_stake;
+        }
+        bankroll = (bankroll + pnl).max(0.0);
+        if bankroll > peak {
+            peak = bankroll;
+        }
+        if peak > 0.0 {
+            let dd = (peak - bankroll) / peak;
+            if dd > max_drawdown {
+                max_drawdown = dd;
+            }
+        }
+
+        let mp = event.model_probs.as_array();
+        let mut brier = 0.0;
+        for (k, &pk) in mp.iter().enumerate() {
+            let target = if k == out_idx { 1.0 } else { 0.0 };
+            brier += (pk - target) * (pk - target);
+        }
+        brier_sum += brier;
+        log_loss_sum -= mp[out_idx].max(1e-12).ln();
+
+        steps.push(SimStep {
+            index,
+            fair_probs,
+            stake_fracs,
+            total_stake: event_stake,
+            pnl,
+            bankroll_after: bankroll,
+        });
+    }
+
+    let net_profit = bankroll - config.initial_bankroll;
+    let roi = if total_staked > 0.0 {
+        net_profit / total_staked
+    } else {
+        0.0
+    };
+    let n = events.len();
+    let brier_score = if n > 0 { brier_sum / n as f64 } else { 0.0 };
+    let log_loss = if n > 0 { log_loss_sum / n as f64 } else { 0.0 };
+
+    Ok(SimSummary {
+        initial_bankroll: config.initial_bankroll,
+        final_bankroll: bankroll,
+        total_staked,
+        net_profit,
+        roi,
+        max_drawdown,
+        bets_placed,
+        brier_score,
+        log_loss,
+        steps,
+    })
 }

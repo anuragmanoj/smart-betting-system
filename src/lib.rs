@@ -14,4 +14,4 @@ pub use domain::{
     DixonColesParams, DomainError, ExecutionMode, Fixture, MarketOdds, Match, Outcome,
     OutcomeProbs, SimConfig, SimulationOnlyError, TeamId, MAX_ALLOWED_STAKE_PCT, MAX_RHO_ABS,
 };
-pub use kelly::DevigMethod;
+pub use kelly::{DevigMethod, SimEvent, SimStep, SimSummary};
