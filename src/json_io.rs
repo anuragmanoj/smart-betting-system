@@ -18,6 +18,7 @@ pub const MAX_JSON_DEPTH: usize = 64;
 pub enum JsonValue {
     Null,
     Bool(bool),
+    UInt(u64),
     Number(f64),
     String(String),
     Array(Vec<JsonValue>),
@@ -56,6 +57,7 @@ impl JsonValue {
     /// Return finite number value.
     pub fn as_f64(&self) -> Result<f64, JsonError> {
         match self {
+            Self::UInt(u) => Ok(*u as f64),
             Self::Number(n) if n.is_finite() => Ok(*n),
             _ => Err(JsonError("expected finite JSON number".to_owned())),
         }
@@ -63,11 +65,20 @@ impl JsonValue {
 
     /// Return non-negative integer value checking exactness and bounds.
     pub fn as_u64(&self) -> Result<u64, JsonError> {
-        let n = self.as_f64()?;
-        if n < 0.0 || n.fract() != 0.0 || n > (u64::MAX as f64) {
-            return Err(JsonError(format!("expected non-negative integer, got {n}")));
+        match self {
+            Self::UInt(u) => Ok(*u),
+            Self::Number(n) if n.is_finite() => {
+                // Only accept exact IEEE 754 integers below 2^53 from float tokens.
+                const MAX_EXACT_F64_INT: f64 = 9_007_199_254_740_992.0;
+                if *n < 0.0 || n.fract() != 0.0 || *n >= MAX_EXACT_F64_INT {
+                    return Err(JsonError(format!(
+                        "expected exact non-negative integer, got {n}"
+                    )));
+                }
+                Ok(*n as u64)
+            }
+            _ => Err(JsonError("expected non-negative integer".to_owned())),
         }
-        Ok(n as u64)
     }
 
     /// Return string slice reference if this value is a string.
@@ -81,14 +92,18 @@ impl JsonValue {
     /// Serialize this value into compact deterministic JSON text.
     pub fn to_json_string(&self) -> Result<String, JsonError> {
         let mut out = String::new();
-        self.write_json(&mut out)?;
+        self.write_json(&mut out, 0)?;
         Ok(out)
     }
 
-    fn write_json(&self, out: &mut String) -> Result<(), JsonError> {
+    fn write_json(&self, out: &mut String, depth: usize) -> Result<(), JsonError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
         match self {
             Self::Null => out.push_str("null"),
             Self::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Self::UInt(u) => out.push_str(&u.to_string()),
             Self::Number(n) => {
                 if !n.is_finite() {
                     return Err(JsonError(format!("cannot encode non-finite number: {n}")));
@@ -106,7 +121,7 @@ impl JsonValue {
                     if idx > 0 {
                         out.push(',');
                     }
-                    item.write_json(out)?;
+                    item.write_json(out, depth + 1)?;
                 }
                 out.push(']');
             }
@@ -118,7 +133,7 @@ impl JsonValue {
                     }
                     write_escaped_string(k, out);
                     out.push(':');
-                    v.write_json(out)?;
+                    v.write_json(out, depth + 1)?;
                 }
                 out.push('}');
             }
@@ -238,6 +253,9 @@ impl<'a> Parser<'a> {
             .get(self.pos..)
             .and_then(|rest| rest.get(..4))
             .ok_or_else(|| JsonError("truncated unicode escape".to_owned()))?;
+        if !slice.iter().all(u8::is_ascii_hexdigit) {
+            return Err(JsonError("invalid hex escape".to_owned()));
+        }
         let text = std::str::from_utf8(slice)
             .map_err(|_| JsonError("invalid unicode escape".to_owned()))?;
         let code = u16::from_str_radix(text, 16)
@@ -388,7 +406,8 @@ impl<'a> Parser<'a> {
 
     fn parse_number(&mut self) -> Result<JsonValue, JsonError> {
         let start = self.pos;
-        if self.peek() == Some(b'-') {
+        let is_negative = self.peek() == Some(b'-');
+        if is_negative {
             self.pos += 1;
         }
         match self.peek() {
@@ -402,7 +421,9 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(JsonError(format!("invalid number at byte {}", self.pos))),
         }
+        let mut is_float = false;
         if self.peek() == Some(b'.') {
+            is_float = true;
             self.pos += 1;
             if !matches!(self.peek(), Some(b'0'..=b'9')) {
                 return Err(JsonError(format!("invalid fraction at byte {}", self.pos)));
@@ -412,6 +433,7 @@ impl<'a> Parser<'a> {
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
+            is_float = true;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
@@ -425,6 +447,11 @@ impl<'a> Parser<'a> {
         }
         let text = std::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| JsonError("invalid UTF-8 in number".to_owned()))?;
+        if !is_negative && !is_float {
+            if let Ok(u) = text.parse::<u64>() {
+                return Ok(JsonValue::UInt(u));
+            }
+        }
         let val = text
             .parse::<f64>()
             .map_err(|_| JsonError(format!("invalid float '{text}'")))?;
@@ -743,5 +770,31 @@ mod tests {
         let val = parse_json(raw).unwrap();
         let err = decode_sim_config(&val).unwrap_err();
         assert!(err.to_string().contains("simulation-only"));
+    }
+
+    #[test]
+    fn exact_u64_bounds_hex_validation_and_serialize_depth_guard() {
+        assert_eq!(
+            parse_json("9007199254740993").unwrap().as_u64().unwrap(),
+            9_007_199_254_740_993
+        );
+        assert_eq!(
+            parse_json("18446744073709551615")
+                .unwrap()
+                .as_u64()
+                .unwrap(),
+            u64::MAX
+        );
+        assert!(parse_json("18446744073709551616").unwrap().as_u64().is_err());
+        assert!(parse_json(r#""\u+041""#).is_err());
+
+        let mut nested_ok = JsonValue::Null;
+        for _ in 0..MAX_JSON_DEPTH {
+            nested_ok = JsonValue::Array(vec![nested_ok]);
+        }
+        assert!(nested_ok.to_json_string().is_ok());
+
+        let nested_too_deep = JsonValue::Array(vec![nested_ok]);
+        assert!(nested_too_deep.to_json_string().is_err());
     }
 }
