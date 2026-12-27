@@ -1,0 +1,67 @@
+{
+  "repo": "anuragmanoj/smart-betting-system",
+  "version": 1,
+  "passes": false,
+  "safety": {
+    "execution_mode": "virtual_only",
+    "zero_external_rust_deps": true,
+    "forbid_unsafe": true,
+    "max_stake_pct_cap": 0.25
+  },
+  "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release && python3 benchmarks/bench.py --verify",
+  "tickets": [
+    {
+      "id": "i1",
+      "issue": 1,
+      "title": "Domain types, validation & safety invariants",
+      "repro_cmd": "cargo test --lib domain",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib domain",
+      "passes": false
+    },
+    {
+      "id": "i2",
+      "issue": 2,
+      "title": "Dixon-Coles bivariate Poisson MLE engine",
+      "repro_cmd": "cargo test --lib dixon_coles",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib dixon_coles",
+      "passes": false
+    },
+    {
+      "id": "i3",
+      "issue": 3,
+      "title": "Shin/multiplicative devigging, fractional Kelly & bankroll simulator",
+      "repro_cmd": "cargo test --lib kelly",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib kelly",
+      "passes": false
+    },
+    {
+      "id": "i4",
+      "issue": 4,
+      "title": "Zero-dependency JSON codec, CLI & Python subprocess adapter",
+      "repro_cmd": "cargo test --lib json_io && python3 -m py_compile python/smart_betting_adapter.py",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib json_io && python3 -m py_compile python/smart_betting_adapter.py",
+      "passes": false
+    },
+    {
+      "id": "i5",
+      "issue": 5,
+      "title": "Unit, edge-case & determinism integration tests",
+      "repro_cmd": "cargo test --tests",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
+      "passes": false
+    },
+    {
+      "id": "i6",
+      "issue": 6,
+      "title": "Reproducible benchmark harness vs pure-Python baseline + results/docs",
+      "repro_cmd": "python3 benchmarks/bench.py --verify",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release && python3 benchmarks/bench.py --verify",
+      "passes": false
+    }
+  ],
+  "performance_target": {
+    "workload": "1000 matches MLE fit + 500 fixture 1X2 predictions + Kelly simulation",
+    "probability_tolerance": 1e-6,
+    "min_speedup_vs_python": 10.0
+  }
+}
