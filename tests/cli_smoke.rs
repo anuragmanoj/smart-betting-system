@@ -68,21 +68,29 @@ fn cli_fit_predict_simulate_roundtrip() {
         .unwrap();
     assert_eq!(preds.len(), 2);
 
-    let first_prob = preds[0].to_json_string().unwrap();
-    let sim_payload = format!(
-        r#"{{
-            "config": {{"mode":"virtual_only","kelly_fraction":0.25,"max_stake_pct":0.05,"initial_bankroll":1000}},
+    let sim_payload = r#"{
+            "config": {"mode":"virtual_only","kelly_fraction":0.25,"max_stake_pct":0.05,"initial_bankroll":1000},
             "events": [
-                {{"probs":{first_prob},"odds":{{"home":2.4,"draw":3.5,"away":3.4}},"outcome":"home","devig":"shin"}}
+                {"probs":{"home":0.7,"draw":0.2,"away":0.1},"odds":{"home":2.5,"draw":5.0,"away":10.0},"outcome":"home","devig":"shin"}
             ]
-        }}"#
-    );
-    let (ok, stdout, stderr) = run_cli("simulate", &sim_payload);
+        }"#;
+    let (ok, stdout, stderr) = run_cli("simulate", sim_payload);
     assert!(ok, "simulate failed: {stderr}");
     let sim_json = parse_json(&stdout).unwrap();
     let obj = sim_json.as_object().unwrap();
     assert_eq!(obj.get("mode").unwrap().as_str().unwrap(), "virtual_only");
-    assert!(obj.get("final_bankroll").unwrap().as_f64().unwrap() > 0.0);
+    // Raw Kelly = (0.7*2.5 - 1)/1.5 = 0.5; 0.25 * 0.5 = 0.125 capped at 0.05 -> stake = 50, win = 75.
+    let final_bankroll = obj.get("final_bankroll").unwrap().as_f64().unwrap();
+    assert!(
+        (final_bankroll - 1075.0).abs() < 1e-9,
+        "got {final_bankroll}"
+    );
+    assert_eq!(obj.get("bets_placed").unwrap().as_u64().unwrap(), 1);
+    let first_obj = preds[0].as_object().unwrap();
+    let p_sum = first_obj.get("home").unwrap().as_f64().unwrap()
+        + first_obj.get("draw").unwrap().as_f64().unwrap()
+        + first_obj.get("away").unwrap().as_f64().unwrap();
+    assert!((p_sum - 1.0).abs() < 1e-9);
 }
 
 #[test]

@@ -82,7 +82,24 @@ fn bit_exact_repeatability_across_fit_predict_and_simulate() {
     let cfg_fit = FitConfig::default();
     let fit_a = fit_dixon_coles(&matches, cfg_fit).unwrap();
     let fit_b = fit_dixon_coles(&matches, cfg_fit).unwrap();
-    assert_eq!(fit_a, fit_b);
+    assert_eq!(fit_a.iterations, fit_b.iterations);
+    assert_eq!(fit_a.converged, fit_b.converged);
+    assert_eq!(
+        fit_a.log_likelihood.to_bits(),
+        fit_b.log_likelihood.to_bits()
+    );
+    assert_eq!(
+        fit_a.params.home_adv.to_bits(),
+        fit_b.params.home_adv.to_bits()
+    );
+    assert_eq!(fit_a.params.rho.to_bits(), fit_b.params.rho.to_bits());
+    assert_eq!(fit_a.params.attack.len(), fit_b.params.attack.len());
+    for (&a, &b) in fit_a.params.attack.iter().zip(&fit_b.params.attack) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
+    for (&a, &b) in fit_a.params.defense.iter().zip(&fit_b.params.defense) {
+        assert_eq!(a.to_bits(), b.to_bits());
+    }
     assert!(fit_a.params.rho.abs() < MAX_RHO_ABS);
 
     let fixture = Fixture {
@@ -177,6 +194,7 @@ fn kelly_edge_cases_and_max_stake_cap() {
         away: 0.25,
     };
     let fracs = kelly_fractions_1x2(&probs, &odds, &cfg).unwrap();
-    assert!(fracs.iter().all(|&f| f >= 0.0 && f <= cfg.max_stake_pct));
-    assert!(fracs.iter().sum::<f64>() <= cfg.max_stake_pct + 1e-12);
+    let sum: f64 = fracs.iter().sum();
+    assert!(fracs.iter().all(|&f| f > 0.0 && f <= cfg.max_stake_pct));
+    assert!((sum - cfg.max_stake_pct).abs() < 1e-12);
 }
