@@ -238,3 +238,222 @@ pub fn log_likelihood(
         &mut unused_grad,
     ))
 }
+
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b.iter()).map(|(x, y)| x * y).sum()
+}
+
+fn project_grad_rho(x: &[f64], g: &mut [f64], rho_idx: usize) {
+    let rho = x[rho_idx];
+    if (rho <= -RHO_FIT_BOUND && g[rho_idx] > 0.0) || (rho >= RHO_FIT_BOUND && g[rho_idx] < 0.0) {
+        g[rho_idx] = 0.0;
+    }
+}
+
+fn inf_norm(v: &[f64]) -> f64 {
+    v.iter().fold(0.0_f64, |acc, &x| acc.max(x.abs()))
+}
+
+/// Compute two-loop L-BFGS search direction `d = -H_k g_k`.
+fn lbfgs_direction(
+    g: &[f64],
+    s_hist: &[Vec<f64>],
+    y_hist: &[Vec<f64>],
+    rho_hist: &[f64],
+) -> Vec<f64> {
+    let m = s_hist.len();
+    let mut q = g.to_vec();
+    if m == 0 {
+        for v in &mut q {
+            *v = -*v;
+        }
+        return q;
+    }
+
+    let mut alphas = vec![0.0; m];
+    for i in (0..m).rev() {
+        let a = rho_hist[i] * dot(&s_hist[i], &q);
+        alphas[i] = a;
+        for (qk, &yk) in q.iter_mut().zip(y_hist[i].iter()) {
+            *qk -= a * yk;
+        }
+    }
+
+    let last = m - 1;
+    let yy = dot(&y_hist[last], &y_hist[last]);
+    let sy = dot(&s_hist[last], &y_hist[last]);
+    let gamma = if yy > 1e-18 && sy > 0.0 {
+        sy / yy
+    } else {
+        1.0
+    };
+    for qk in &mut q {
+        *qk *= gamma;
+    }
+
+    for i in 0..m {
+        let beta = rho_hist[i] * dot(&y_hist[i], &q);
+        let diff = alphas[i] - beta;
+        for (qk, &sk) in q.iter_mut().zip(s_hist[i].iter()) {
+            *qk += sk * diff;
+        }
+    }
+
+    for qk in &mut q {
+        *qk = -*qk;
+    }
+    q
+}
+
+/// Fit Dixon-Coles parameters via deterministic L-BFGS with Armijo backtracking.
+pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult, DomainError> {
+    config.validate()?;
+    if matches.is_empty() {
+        return Err(DomainError::InvalidParams(
+            "cannot fit model on empty match list",
+        ));
+    }
+
+    let mut max_team_id = 0_usize;
+    for m in matches {
+        m.validate()?;
+        max_team_id = max_team_id.max(m.home.0 as usize).max(m.away.0 as usize);
+    }
+    let n_teams = max_team_id + 1;
+    if n_teams > MAX_TEAMS {
+        return Err(DomainError::InvalidParams(
+            "team count exceeds safety cap MAX_TEAMS",
+        ));
+    }
+
+    let dim = 2 * n_teams + 2;
+    let rho_idx = 2 * n_teams + 1;
+    let mem = 8_usize;
+
+    let mut x = vec![0.0; dim];
+    let mut grad = vec![0.0; dim];
+    let mut trial_x = vec![0.0; dim];
+    let mut trial_g = vec![0.0; dim];
+
+    let mut f = neg_log_likelihood_and_grad(&x, matches, n_teams, config.xi, config.l2_reg, &mut grad);
+    let mut proj_g = grad.clone();
+    project_grad_rho(&x, &mut proj_g, rho_idx);
+
+    let mut s_hist: Vec<Vec<f64>> = Vec::with_capacity(mem);
+    let mut y_hist: Vec<Vec<f64>> = Vec::with_capacity(mem);
+    let mut rho_hist: Vec<f64> = Vec::with_capacity(mem);
+
+    let mut converged = false;
+    let mut iterations = 0_usize;
+
+    for iter in 1..=config.max_iter {
+        if inf_norm(&proj_g) <= config.tol {
+            converged = true;
+            break;
+        }
+        iterations = iter;
+
+        let mut dir = lbfgs_direction(&grad, &s_hist, &y_hist, &rho_hist);
+        let mut gtd = dot(&grad, &dir);
+        if !gtd.is_finite() || gtd >= -1e-16 {
+            s_hist.clear();
+            y_hist.clear();
+            rho_hist.clear();
+            dir = grad.iter().map(|v| -*v).collect();
+            gtd = dot(&grad, &dir);
+        }
+
+        let mut step = 1.0_f64;
+        let mut accepted = false;
+        let mut f_new = f;
+
+        for _ in 0..32 {
+            for k in 0..dim {
+                trial_x[k] = x[k] + step * dir[k];
+            }
+            trial_x[rho_idx] = trial_x[rho_idx].clamp(-RHO_FIT_BOUND, RHO_FIT_BOUND);
+
+            let cand_f = neg_log_likelihood_and_grad(
+                &trial_x,
+                matches,
+                n_teams,
+                config.xi,
+                config.l2_reg,
+                &mut trial_g,
+            );
+
+            // Actual directional progress accounting for projection of rho.
+            let actual_gtd: f64 = (0..dim).map(|k| grad[k] * (trial_x[k] - x[k])).sum();
+            let armijo_rhs = if actual_gtd < 0.0 {
+                f + 1e-4 * actual_gtd
+            } else {
+                f + 1e-4 * step * gtd
+            };
+
+            if cand_f.is_finite() && cand_f <= armijo_rhs {
+                f_new = cand_f;
+                accepted = true;
+                break;
+            }
+            step *= 0.5;
+        }
+
+        if !accepted {
+            // Stop cleanly if line search cannot improve objective further.
+            converged = inf_norm(&proj_g) <= config.tol * 100.0;
+            break;
+        }
+
+        let s: Vec<f64> = (0..dim).map(|k| trial_x[k] - x[k]).collect();
+        let y: Vec<f64> = (0..dim).map(|k| trial_g[k] - grad[k]).collect();
+        let sy = dot(&s, &y);
+        if sy.is_finite() && sy > 1e-12 {
+            if s_hist.len() == mem {
+                s_hist.remove(0);
+                y_hist.remove(0);
+                rho_hist.remove(0);
+            }
+            s_hist.push(s);
+            y_hist.push(y);
+            rho_hist.push(1.0 / sy);
+        }
+
+        x.copy_from_slice(&trial_x);
+        grad.copy_from_slice(&trial_g);
+        f = f_new;
+        proj_g.copy_from_slice(&grad);
+        project_grad_rho(&x, &mut proj_g, rho_idx);
+
+        if inf_norm(&proj_g) <= config.tol {
+            converged = true;
+            break;
+        }
+    }
+
+    // Enforce identifiability sum(attack) = 0 without altering lambda or mu.
+    let mut attack = x[..n_teams].to_vec();
+    let mut defense = x[n_teams..2 * n_teams].to_vec();
+    let mean_attack = attack.iter().sum::<f64>() / (n_teams as f64);
+    for a in &mut attack {
+        *a -= mean_attack;
+    }
+    for d in &mut defense {
+        *d += mean_attack;
+    }
+
+    let params = DixonColesParams {
+        attack,
+        defense,
+        home_adv: x[2 * n_teams],
+        rho: x[rho_idx].clamp(-RHO_FIT_BOUND, RHO_FIT_BOUND),
+    };
+    params.validate()?;
+    let ll = log_likelihood(&params, matches, config.xi)?;
+
+    Ok(FitResult {
+        params,
+        log_likelihood: ll,
+        iterations,
+        converged,
+    })
+}
