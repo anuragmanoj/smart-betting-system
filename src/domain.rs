@@ -204,16 +204,25 @@ impl fmt::Display for DomainError {
         match self {
             Self::SimulationOnly(err) => write!(f, "{err}"),
             Self::InvalidOdds(label, val) => {
-                write!(f, "invalid decimal odds for {label}: {val} (must be finite and > 1.0)")
+                write!(
+                    f,
+                    "invalid decimal odds for {label}: {val} (must be finite and > 1.0)"
+                )
             }
             Self::InvalidProbability(label, val) => {
-                write!(f, "invalid probability for {label}: {val} (must be in [0.0, 1.0])")
+                write!(
+                    f,
+                    "invalid probability for {label}: {val} (must be in [0.0, 1.0])"
+                )
             }
             Self::ProbabilitySumMismatch(sum) => {
                 write!(f, "probabilities must sum to 1.0 (got {sum})")
             }
             Self::InvalidKellyFraction(val) => {
-                write!(f, "kelly_fraction must be finite and in (0.0, 1.0], got {val}")
+                write!(
+                    f,
+                    "kelly_fraction must be finite and in (0.0, 1.0], got {val}"
+                )
             }
             Self::InvalidMaxStakePct(val) => {
                 write!(
@@ -225,7 +234,10 @@ impl fmt::Display for DomainError {
                 write!(f, "initial_bankroll must be finite and > 0.0, got {val}")
             }
             Self::InvalidStake(val) => {
-                write!(f, "stake must be finite and within [0.0, bankroll * max_stake_pct], got {val}")
+                write!(
+                    f,
+                    "stake must be finite and within [0.0, bankroll * max_stake_pct], got {val}"
+                )
             }
             Self::InvalidDaysAgo(val) => {
                 write!(f, "days_ago must be finite and >= 0.0, got {val}")
@@ -257,7 +269,11 @@ impl Match {
 impl MarketOdds {
     /// Validate that all decimal odds are finite and strictly greater than `1.0`.
     pub fn validate(&self) -> Result<(), DomainError> {
-        for (label, val) in [("home", self.home), ("draw", self.draw), ("away", self.away)] {
+        for (label, val) in [
+            ("home", self.home),
+            ("draw", self.draw),
+            ("away", self.away),
+        ] {
             if !val.is_finite() || val <= 1.0 {
                 return Err(DomainError::InvalidOdds(label, val));
             }
@@ -275,7 +291,11 @@ impl MarketOdds {
 impl OutcomeProbs {
     /// Validate finite probabilities in `[0.0, 1.0]` summing to `1.0` within `tol`.
     pub fn validate(&self, tol: f64) -> Result<(), DomainError> {
-        for (label, val) in [("home", self.home), ("draw", self.draw), ("away", self.away)] {
+        for (label, val) in [
+            ("home", self.home),
+            ("draw", self.draw),
+            ("away", self.away),
+        ] {
             if !val.is_finite() || !(0.0..=1.0).contains(&val) {
                 return Err(DomainError::InvalidProbability(label, val));
             }
@@ -296,8 +316,7 @@ impl DixonColesParams {
                 "attack and defense vectors must be non-empty and equal length",
             ));
         }
-        if self.attack.iter().any(|v| !v.is_finite())
-            || self.defense.iter().any(|v| !v.is_finite())
+        if self.attack.iter().any(|v| !v.is_finite()) || self.defense.iter().any(|v| !v.is_finite())
         {
             return Err(DomainError::InvalidParams(
                 "attack and defense entries must be finite",
@@ -363,5 +382,118 @@ impl SimConfig {
             return Err(DomainError::InvalidStake(stake));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn execution_mode_rejects_live_modes() {
+        assert_eq!(
+            ExecutionMode::parse("virtual_only"),
+            Ok(ExecutionMode::VirtualOnly)
+        );
+        assert_eq!(
+            ExecutionMode::parse("VIRTUAL"),
+            Ok(ExecutionMode::VirtualOnly)
+        );
+        for bad in ["live", "real", "real_money", "broker", ""] {
+            let err = ExecutionMode::parse(bad).unwrap_err();
+            assert!(err.to_string().contains("simulation-only"));
+        }
+    }
+
+    #[test]
+    fn sim_config_enforces_hard_caps() {
+        let ok = SimConfig::virtual_default(1000.0);
+        assert!(ok.validate().is_ok());
+        assert!(ok.validate_stake(50.0, 1000.0).is_ok());
+        assert!(ok.validate_stake(50.01, 1000.0).is_err());
+        assert!(ok.validate_stake(-1.0, 1000.0).is_err());
+        assert!(ok.validate_stake(f64::NAN, 1000.0).is_err());
+
+        for bad_k in [0.0, -0.1, 1.01, f64::INFINITY, f64::NAN] {
+            let cfg = SimConfig {
+                kelly_fraction: bad_k,
+                ..ok
+            };
+            assert!(cfg.validate().is_err());
+        }
+        for bad_max in [0.0, -0.05, 0.2501, 0.5, f64::NAN] {
+            let cfg = SimConfig {
+                max_stake_pct: bad_max,
+                ..ok
+            };
+            assert!(cfg.validate().is_err());
+        }
+        for bad_bank in [0.0, -100.0, f64::INFINITY, f64::NAN] {
+            let cfg = SimConfig {
+                initial_bankroll: bad_bank,
+                ..ok
+            };
+            assert!(cfg.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn odds_probs_and_match_validation() {
+        let odds = MarketOdds {
+            home: 2.1,
+            draw: 3.4,
+            away: 3.8,
+        };
+        assert!(odds.validate().is_ok());
+        assert!(odds.overround().unwrap() > 1.0);
+        assert!(MarketOdds {
+            home: 1.0,
+            draw: 3.0,
+            away: 3.0
+        }
+        .validate()
+        .is_err());
+        assert!(MarketOdds {
+            home: f64::NAN,
+            draw: 3.0,
+            away: 3.0
+        }
+        .validate()
+        .is_err());
+
+        let m = Match {
+            home: TeamId(0),
+            away: TeamId(1),
+            home_goals: 2,
+            away_goals: 1,
+            days_ago: 14.0,
+        };
+        assert!(m.validate().is_ok());
+        assert!(Match {
+            away: TeamId(0),
+            ..m
+        }
+        .validate()
+        .is_err());
+        assert!(Match {
+            days_ago: -1.0,
+            ..m
+        }
+        .validate()
+        .is_err());
+
+        let p = OutcomeProbs {
+            home: 0.5,
+            draw: 0.25,
+            away: 0.25,
+        };
+        assert!(p.validate(1e-9).is_ok());
+        assert!(OutcomeProbs {
+            home: 0.5,
+            draw: 0.5,
+            away: 0.2
+        }
+        .validate(1e-6)
+        .is_err());
     }
 }
