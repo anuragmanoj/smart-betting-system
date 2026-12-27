@@ -5,8 +5,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod dixon_coles;
 pub mod domain;
 
+pub use dixon_coles::{FitConfig, FitResult, DEFAULT_MAX_GOALS, MAX_TEAMS, MIN_TAU};
 pub use domain::{
     DixonColesParams, DomainError, ExecutionMode, Fixture, MarketOdds, Match, Outcome,
     OutcomeProbs, SimConfig, SimulationOnlyError, TeamId, MAX_ALLOWED_STAKE_PCT,
