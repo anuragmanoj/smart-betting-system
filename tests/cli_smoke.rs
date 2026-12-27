@@ -1,0 +1,105 @@
+//! End-to-end CLI smoke and safety-rejection tests.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use smart_betting_system::json_io::parse_json;
+
+const BIN: &str = env!("CARGO_BIN_EXE_smart-betting-system");
+
+fn run_cli(subcmd: &str, stdin_json: &str) -> (bool, String, String) {
+    let mut child = Command::new(BIN)
+        .arg(subcmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to spawn binary");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(stdin_json.as_bytes())
+        .expect("failed writing stdin");
+    let out = child.wait_with_output().expect("failed waiting for binary");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn cli_fit_predict_simulate_roundtrip() {
+    let fit_payload = r#"{
+        "matches": [
+            {"home":0,"away":1,"home_goals":2,"away_goals":0,"days_ago":10},
+            {"home":1,"away":0,"home_goals":1,"away_goals":1,"days_ago":7},
+            {"home":0,"away":2,"home_goals":1,"away_goals":0,"days_ago":5},
+            {"home":2,"away":0,"home_goals":0,"away_goals":1,"days_ago":4},
+            {"home":1,"away":2,"home_goals":2,"away_goals":1,"days_ago":2},
+            {"home":2,"away":1,"home_goals":0,"away_goals":0,"days_ago":1}
+        ],
+        "config": {"xi": 0.001, "l2_reg": 0.01, "max_iter": 100, "tol": 1e-6}
+    }"#;
+    let (ok, stdout, stderr) = run_cli("fit", fit_payload);
+    assert!(ok, "fit failed: {stderr}");
+    let fit_json = parse_json(&stdout).unwrap();
+    let params_json = fit_json
+        .as_object()
+        .unwrap()
+        .get("params")
+        .unwrap()
+        .to_json_string()
+        .unwrap();
+
+    let pred_payload = format!(
+        r#"{{"params":{params_json},"fixtures":[{{"home":0,"away":1}},{{"home":9,"away":10}}],"max_goals":10}}"#
+    );
+    let (ok, stdout, stderr) = run_cli("predict", &pred_payload);
+    assert!(ok, "predict failed: {stderr}");
+    let pred_json = parse_json(&stdout).unwrap();
+    let preds = pred_json
+        .as_object()
+        .unwrap()
+        .get("predictions")
+        .unwrap()
+        .as_array()
+        .unwrap();
+    assert_eq!(preds.len(), 2);
+
+    let first_prob = preds[0].to_json_string().unwrap();
+    let sim_payload = format!(
+        r#"{{
+            "config": {{"mode":"virtual_only","kelly_fraction":0.25,"max_stake_pct":0.05,"initial_bankroll":1000}},
+            "events": [
+                {{"probs":{first_prob},"odds":{{"home":2.4,"draw":3.5,"away":3.4}},"outcome":"home","devig":"shin"}}
+            ]
+        }}"#
+    );
+    let (ok, stdout, stderr) = run_cli("simulate", &sim_payload);
+    assert!(ok, "simulate failed: {stderr}");
+    let sim_json = parse_json(&stdout).unwrap();
+    let obj = sim_json.as_object().unwrap();
+    assert_eq!(obj.get("mode").unwrap().as_str().unwrap(), "virtual_only");
+    assert!(obj.get("final_bankroll").unwrap().as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn cli_rejects_live_mode_malformed_json_and_unknown_cmd() {
+    let live_payload = r#"{
+        "config": {"mode":"real_money","kelly_fraction":0.25,"max_stake_pct":0.05,"initial_bankroll":1000},
+        "events": []
+    }"#;
+    let (ok, _, stderr) = run_cli("simulate", live_payload);
+    assert!(!ok);
+    assert!(stderr.contains("simulation-only"));
+
+    let (ok, _, stderr) = run_cli("fit", "{not json");
+    assert!(!ok);
+    assert!(stderr.contains("json error"));
+
+    let (ok, _, stderr) = run_cli("trade", "{}");
+    assert!(!ok);
+    assert!(stderr.contains("unknown subcommand"));
+}
