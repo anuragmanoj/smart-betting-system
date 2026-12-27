@@ -102,7 +102,7 @@ pub fn log_factorial(k: u8) -> f64 {
 /// Evaluate regularized negative log-likelihood and its gradient with respect to
 /// packed vector `x = [attack[0..n], defense[0..n], home_adv, rho]`.
 #[must_use]
-pub fn neg_log_likelihood_and_grad(
+fn neg_log_likelihood_and_grad(
     x: &[f64],
     matches: &[Match],
     n_teams: usize,
@@ -133,40 +133,31 @@ pub fn neg_log_likelihood_and_grad(
             - mu
             - log_factorial(m.away_goals);
 
+        let t00 = 1.0 - lam * mu * rho;
+        let t10 = 1.0 + mu * rho;
+        let t01 = 1.0 + lam * rho;
+        let t11 = 1.0 - rho;
+        if !t00.is_finite()
+            || !t10.is_finite()
+            || !t01.is_finite()
+            || !t11.is_finite()
+            || t00 <= MIN_TAU
+            || t10 <= MIN_TAU
+            || t01 <= MIN_TAU
+            || t11 <= MIN_TAU
+        {
+            grad.fill(0.0);
+            return f64::INFINITY;
+        }
+
         let (raw_tau, dtau_dh, dtau_da, dtau_dr) = match (m.home_goals, m.away_goals) {
             (0, 0) => {
-                let t = 1.0 - lam * mu * rho;
-                if t > MIN_TAU {
-                    let s = -(lam * mu * rho) / t;
-                    (t, s, s, -(lam * mu) / t)
-                } else {
-                    (MIN_TAU, 0.0, 0.0, 0.0)
-                }
+                let s = -(lam * mu * rho) / t00;
+                (t00, s, s, -(lam * mu) / t00)
             }
-            (1, 0) => {
-                let t = 1.0 + mu * rho;
-                if t > MIN_TAU {
-                    (t, 0.0, (mu * rho) / t, mu / t)
-                } else {
-                    (MIN_TAU, 0.0, 0.0, 0.0)
-                }
-            }
-            (0, 1) => {
-                let t = 1.0 + lam * rho;
-                if t > MIN_TAU {
-                    (t, (lam * rho) / t, 0.0, lam / t)
-                } else {
-                    (MIN_TAU, 0.0, 0.0, 0.0)
-                }
-            }
-            (1, 1) => {
-                let t = 1.0 - rho;
-                if t > MIN_TAU {
-                    (t, 0.0, 0.0, -1.0 / t)
-                } else {
-                    (MIN_TAU, 0.0, 0.0, 0.0)
-                }
-            }
+            (1, 0) => (t10, 0.0, (mu * rho) / t10, mu / t10),
+            (0, 1) => (t01, (lam * rho) / t01, 0.0, lam / t01),
+            (1, 1) => (t11, 0.0, 0.0, -1.0 / t11),
             _ => (1.0, 0.0, 0.0, 0.0),
         };
 
@@ -314,14 +305,18 @@ pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult
     let mut max_team_id = 0_usize;
     for m in matches {
         m.validate()?;
-        max_team_id = max_team_id.max(m.home.0 as usize).max(m.away.0 as usize);
+        let h = usize::try_from(m.home.0)
+            .map_err(|_| DomainError::InvalidParams("team id exceeds platform usize"))?;
+        let a = usize::try_from(m.away.0)
+            .map_err(|_| DomainError::InvalidParams("team id exceeds platform usize"))?;
+        if h >= MAX_TEAMS || a >= MAX_TEAMS {
+            return Err(DomainError::InvalidParams(
+                "team count exceeds safety cap MAX_TEAMS",
+            ));
+        }
+        max_team_id = max_team_id.max(h).max(a);
     }
     let n_teams = max_team_id + 1;
-    if n_teams > MAX_TEAMS {
-        return Err(DomainError::InvalidParams(
-            "team count exceeds safety cap MAX_TEAMS",
-        ));
-    }
 
     let dim = 2 * n_teams + 2;
     let rho_idx = 2 * n_teams + 1;
@@ -607,37 +602,46 @@ mod tests {
 
     fn sample_matches() -> Vec<Match> {
         let mut out = Vec::new();
-        let scores = [
-            (0, 1, 2, 0),
-            (1, 0, 1, 1),
-            (0, 2, 3, 1),
-            (2, 0, 0, 2),
-            (1, 2, 2, 1),
-            (2, 1, 1, 2),
-            (0, 3, 2, 1),
-            (3, 0, 0, 0),
-            (1, 3, 1, 0),
-            (3, 1, 1, 2),
-            (2, 3, 2, 0),
-            (3, 2, 1, 1),
-        ];
-        for round in 0..4 {
-            for (idx, &(h, a, hg, ag)) in scores.iter().enumerate() {
-                // Include high-scoring and draw variety across rounds.
-                let (hg_r, ag_r) = match (round, idx % 4) {
-                    (1, 0) => (hg + 1, ag),
-                    (2, 1) => (hg, ag + 1),
-                    (3, 2) => (1, 0),
-                    (3, 3) => (0, 1),
-                    _ => (hg, ag),
-                };
-                out.push(Match {
-                    home: TeamId(h),
-                    away: TeamId(a),
-                    home_goals: hg_r,
-                    away_goals: ag_r,
-                    days_ago: ((round * 12 + idx) as f64) * 5.0,
-                });
+        let mut seed = 42_u64;
+        let mut next_u = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            ((seed >> 33) as f64) / ((1_u64 << 31) as f64)
+        };
+        let strength = [0.30_f64, 0.10, -0.10, -0.30];
+        let mut day = 0.0;
+        for _round in 0..8 {
+            for h in 0..4_u32 {
+                for a in 0..4_u32 {
+                    if h == a {
+                        continue;
+                    }
+                    let lam = (strength[h as usize] - strength[a as usize] + 0.25).exp();
+                    let mu = (strength[a as usize] - strength[h as usize]).exp();
+                    let sample_pois = |rate: f64, rng: &mut dyn FnMut() -> f64| -> u8 {
+                        let limit = (-rate).exp();
+                        let mut k = 0_u8;
+                        let mut p = 1.0_f64;
+                        loop {
+                            p *= rng().max(1e-12);
+                            if p <= limit || k >= 8 {
+                                return k;
+                            }
+                            k += 1;
+                        }
+                    };
+                    let hg = sample_pois(lam, &mut next_u);
+                    let ag = sample_pois(mu, &mut next_u);
+                    out.push(Match {
+                        home: TeamId(h),
+                        away: TeamId(a),
+                        home_goals: hg,
+                        away_goals: ag,
+                        days_ago: day,
+                    });
+                    day += 2.0;
+                }
             }
         }
         out
@@ -648,6 +652,31 @@ mod tests {
         assert_eq!(tau_correction(0, 0, 5.0, 5.0, 0.5), MIN_TAU);
         assert_eq!(tau_correction(1, 0, 1.5, 2.0, -0.8), MIN_TAU);
         assert_eq!(tau_correction(2, 1, 1.5, 1.2, 0.9), 1.0);
+        // Reject infeasible parameter trial where lambda = mu = 2.0, rho = 0.5 -> tau(0,0) = -1.0.
+        assert_eq!(tau_correction(0, 0, 2.0, 2.0, 0.5), MIN_TAU);
+        let bad_m = vec![Match {
+            home: TeamId(0),
+            away: TeamId(1),
+            home_goals: 0,
+            away_goals: 0,
+            days_ago: 0.0,
+        }];
+        let lam_ln = 2.0_f64.ln();
+        let x_bad = vec![0.0, 0.0, lam_ln, lam_ln, 0.0, 0.5];
+        let mut g_bad = vec![0.0; 6];
+        assert!(neg_log_likelihood_and_grad(&x_bad, &bad_m, 2, 0.0, 0.0, &mut g_bad).is_infinite());
+    }
+
+    #[test]
+    fn fit_rejects_oversized_team_id_without_overflow() {
+        let m = vec![Match {
+            home: TeamId(u32::MAX),
+            away: TeamId(0),
+            home_goals: 1,
+            away_goals: 0,
+            days_ago: 0.0,
+        }];
+        assert!(fit_dixon_coles(&m, FitConfig::default()).is_err());
     }
 
     #[test]
