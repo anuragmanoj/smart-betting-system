@@ -220,7 +220,11 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_literal(&mut self, lit: &[u8], val: JsonValue) -> Result<JsonValue, JsonError> {
-        if self.bytes.get(self.pos..).is_some_and(|rest| rest.starts_with(lit)) {
+        if self
+            .bytes
+            .get(self.pos..)
+            .is_some_and(|rest| rest.starts_with(lit))
+        {
             self.pos += lit.len();
             Ok(val)
         } else {
@@ -234,8 +238,8 @@ impl<'a> Parser<'a> {
             .get(self.pos..)
             .and_then(|rest| rest.get(..4))
             .ok_or_else(|| JsonError("truncated unicode escape".to_owned()))?;
-        let text =
-            std::str::from_utf8(slice).map_err(|_| JsonError("invalid unicode escape".to_owned()))?;
+        let text = std::str::from_utf8(slice)
+            .map_err(|_| JsonError("invalid unicode escape".to_owned()))?;
         let code = u16::from_str_radix(text, 16)
             .map_err(|_| JsonError(format!("invalid hex escape '{text}'")))?;
         self.pos += 4;
@@ -303,7 +307,9 @@ impl<'a> Parser<'a> {
                     }
                 }
                 c if c < 0x20 => {
-                    return Err(JsonError("unescaped control character in string".to_owned()));
+                    return Err(JsonError(
+                        "unescaped control character in string".to_owned(),
+                    ));
                 }
                 other => raw.push(other),
             }
@@ -330,7 +336,12 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     return Ok(JsonValue::Array(items));
                 }
-                _ => return Err(JsonError(format!("expected ',' or ']' at byte {}", self.pos))),
+                _ => {
+                    return Err(JsonError(format!(
+                        "expected ',' or ']' at byte {}",
+                        self.pos
+                    )))
+                }
             }
         }
     }
@@ -346,7 +357,10 @@ impl<'a> Parser<'a> {
         loop {
             self.skip_ws();
             if self.peek() != Some(b'"') {
-                return Err(JsonError(format!("expected object key at byte {}", self.pos)));
+                return Err(JsonError(format!(
+                    "expected object key at byte {}",
+                    self.pos
+                )));
             }
             let key = self.parse_string()?;
             self.skip_ws();
@@ -362,7 +376,12 @@ impl<'a> Parser<'a> {
                     self.pos += 1;
                     return Ok(JsonValue::Object(map));
                 }
-                _ => return Err(JsonError(format!("expected ',' or '}}' at byte {}", self.pos))),
+                _ => {
+                    return Err(JsonError(format!(
+                        "expected ',' or '}}' at byte {}",
+                        self.pos
+                    )))
+                }
             }
         }
     }
@@ -507,11 +526,25 @@ pub fn encode_params(params: &DixonColesParams) -> JsonValue {
     let mut map = BTreeMap::new();
     map.insert(
         "attack".to_owned(),
-        JsonValue::Array(params.attack.iter().copied().map(JsonValue::Number).collect()),
+        JsonValue::Array(
+            params
+                .attack
+                .iter()
+                .copied()
+                .map(JsonValue::Number)
+                .collect(),
+        ),
     );
     map.insert(
         "defense".to_owned(),
-        JsonValue::Array(params.defense.iter().copied().map(JsonValue::Number).collect()),
+        JsonValue::Array(
+            params
+                .defense
+                .iter()
+                .copied()
+                .map(JsonValue::Number)
+                .collect(),
+        ),
     );
     map.insert("home_adv".to_owned(), JsonValue::Number(params.home_adv));
     map.insert("rho".to_owned(), JsonValue::Number(params.rho));
@@ -658,12 +691,15 @@ pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
             sm.insert("fair_probs".to_owned(), encode_probs(&s.fair_probs));
             sm.insert(
                 "stake_fracs".to_owned(),
-                JsonValue::Array(s.stake_fracs.iter().copied().map(JsonValue::Number).collect()),
+                JsonValue::Array(
+                    s.stake_fracs
+                        .iter()
+                        .copied()
+                        .map(JsonValue::Number)
+                        .collect(),
+                ),
             );
-            sm.insert(
-                "total_stake".to_owned(),
-                JsonValue::Number(s.total_stake),
-            );
+            sm.insert("total_stake".to_owned(), JsonValue::Number(s.total_stake));
             sm.insert("pnl".to_owned(), JsonValue::Number(s.pnl));
             sm.insert(
                 "bankroll_after".to_owned(),
@@ -674,4 +710,38 @@ pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
         .collect();
     map.insert("steps".to_owned(), JsonValue::Array(steps));
     JsonValue::Object(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrip_and_escapes() {
+        let input =
+            r#"{"msg":"hi\n\"world\"\t\u0041\uD83D\uDE00","nums":[-1,0,2.5e-2,true,false,null]}"#;
+        let parsed = parse_json(input).unwrap();
+        let encoded = parsed.to_json_string().unwrap();
+        let reparsed = parse_json(&encoded).unwrap();
+        assert_eq!(parsed, reparsed);
+    }
+
+    #[test]
+    fn rejects_deep_nesting_trailing_data_and_bad_surrogates() {
+        let deep = "[".repeat(MAX_JSON_DEPTH + 2) + &"]".repeat(MAX_JSON_DEPTH + 2);
+        assert!(parse_json(&deep).is_err());
+        assert!(parse_json("123 456").is_err());
+        assert!(parse_json(r#""\uD800""#).is_err());
+        assert!(parse_json("1e500").is_err());
+        assert!(JsonValue::Number(f64::NAN).to_json_string().is_err());
+    }
+
+    #[test]
+    fn decode_sim_config_rejects_live_mode() {
+        let raw =
+            r#"{"mode":"live","kelly_fraction":0.25,"max_stake_pct":0.05,"initial_bankroll":1000}"#;
+        let val = parse_json(raw).unwrap();
+        let err = decode_sim_config(&val).unwrap_err();
+        assert!(err.to_string().contains("simulation-only"));
+    }
 }
