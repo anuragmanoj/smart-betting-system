@@ -1,0 +1,43 @@
+{
+  "platform": "macOS-27.2.1-arm64-arm-64bit",
+  "python_version": "3.12.7",
+  "workload": {
+    "teams": 20,
+    "matches": 1000,
+    "fixtures": 500
+  },
+  "python_ms": {
+    "fit": 4122.541,
+    "predict": 11.838,
+    "simulate": 4.768,
+    "total": 4139.147
+  },
+  "rust_subprocess_ms": {
+    "fit": 69.477,
+    "predict": 5.224,
+    "simulate": 7.772,
+    "total": 82.474
+  },
+  "rust_in_engine_ms": {
+    "fit": 64.083,
+    "predict": 0.304,
+    "simulate": 0.185,
+    "total": 64.572
+  },
+  "throughput_matches_per_sec": {
+    "python_fit": 242.6,
+    "rust_fit_subprocess": 14393.2,
+    "rust_fit_in_engine": 15604.8
+  },
+  "speedup": {
+    "subprocess_end_to_end": 50.19,
+    "in_engine_compute": 64.1
+  },
+  "parity": {
+    "max_1x2_prob_diff": 4.5563408601623223e-10,
+    "log_likelihood_diff": 6.821210263296962e-13,
+    "final_bankroll_diff": 9.563766667497475e-08,
+    "py_iterations": 200,
+    "rs_iterations": 200
+  }
+}
