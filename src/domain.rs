@@ -240,3 +240,128 @@ impl fmt::Display for DomainError {
 }
 
 impl std::error::Error for DomainError {}
+
+impl Match {
+    /// Validate that teams differ and `days_ago` is finite and non-negative.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if self.home == self.away {
+            return Err(DomainError::SameTeamMatch(self.home.0));
+        }
+        if !self.days_ago.is_finite() || self.days_ago < 0.0 {
+            return Err(DomainError::InvalidDaysAgo(self.days_ago));
+        }
+        Ok(())
+    }
+}
+
+impl MarketOdds {
+    /// Validate that all decimal odds are finite and strictly greater than `1.0`.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        for (label, val) in [("home", self.home), ("draw", self.draw), ("away", self.away)] {
+            if !val.is_finite() || val <= 1.0 {
+                return Err(DomainError::InvalidOdds(label, val));
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the implied bookmaker overround `sum(1 / odds_k)`.
+    pub fn overround(&self) -> Result<f64, DomainError> {
+        self.validate()?;
+        Ok(1.0 / self.home + 1.0 / self.draw + 1.0 / self.away)
+    }
+}
+
+impl OutcomeProbs {
+    /// Validate finite probabilities in `[0.0, 1.0]` summing to `1.0` within `tol`.
+    pub fn validate(&self, tol: f64) -> Result<(), DomainError> {
+        for (label, val) in [("home", self.home), ("draw", self.draw), ("away", self.away)] {
+            if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                return Err(DomainError::InvalidProbability(label, val));
+            }
+        }
+        let sum = self.home + self.draw + self.away;
+        if (sum - 1.0).abs() > tol {
+            return Err(DomainError::ProbabilitySumMismatch(sum));
+        }
+        Ok(())
+    }
+}
+
+impl DixonColesParams {
+    /// Validate finite parameter vectors of matching non-empty length and bounded `rho`.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if self.attack.is_empty() || self.attack.len() != self.defense.len() {
+            return Err(DomainError::InvalidParams(
+                "attack and defense vectors must be non-empty and equal length",
+            ));
+        }
+        if self.attack.iter().any(|v| !v.is_finite())
+            || self.defense.iter().any(|v| !v.is_finite())
+        {
+            return Err(DomainError::InvalidParams(
+                "attack and defense entries must be finite",
+            ));
+        }
+        if !self.home_adv.is_finite() {
+            return Err(DomainError::InvalidParams("home_adv must be finite"));
+        }
+        if !self.rho.is_finite() || self.rho.abs() >= MAX_RHO_ABS {
+            return Err(DomainError::InvalidParams(
+                "rho must be finite and strictly inside (-0.99, 0.99)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl SimConfig {
+    /// Construct a default conservative virtual-only simulation configuration.
+    #[must_use]
+    pub fn virtual_default(initial_bankroll: f64) -> Self {
+        Self {
+            mode: ExecutionMode::VirtualOnly,
+            kelly_fraction: 0.25,
+            max_stake_pct: 0.05,
+            initial_bankroll,
+        }
+    }
+
+    /// Enforce simulation-only mode and hard Kelly/bankroll caps.
+    pub fn validate(&self) -> Result<(), DomainError> {
+        if self.mode != ExecutionMode::VirtualOnly {
+            return Err(DomainError::SimulationOnly(SimulationOnlyError {
+                requested_mode: self.mode.as_str().to_owned(),
+            }));
+        }
+        if !self.kelly_fraction.is_finite()
+            || self.kelly_fraction <= 0.0
+            || self.kelly_fraction > 1.0
+        {
+            return Err(DomainError::InvalidKellyFraction(self.kelly_fraction));
+        }
+        if !self.max_stake_pct.is_finite()
+            || self.max_stake_pct <= 0.0
+            || self.max_stake_pct > MAX_ALLOWED_STAKE_PCT
+        {
+            return Err(DomainError::InvalidMaxStakePct(self.max_stake_pct));
+        }
+        if !self.initial_bankroll.is_finite() || self.initial_bankroll <= 0.0 {
+            return Err(DomainError::InvalidBankroll(self.initial_bankroll));
+        }
+        Ok(())
+    }
+
+    /// Verify a proposed absolute stake against the current virtual bankroll cap.
+    pub fn validate_stake(&self, stake: f64, bankroll: f64) -> Result<(), DomainError> {
+        self.validate()?;
+        if !bankroll.is_finite() || bankroll < 0.0 {
+            return Err(DomainError::InvalidBankroll(bankroll));
+        }
+        let max_stake = bankroll * self.max_stake_pct;
+        if !stake.is_finite() || stake < 0.0 || stake > max_stake + 1e-12 {
+            return Err(DomainError::InvalidStake(stake));
+        }
+        Ok(())
+    }
+}
