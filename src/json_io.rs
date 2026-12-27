@@ -785,7 +785,10 @@ mod tests {
                 .unwrap(),
             u64::MAX
         );
-        assert!(parse_json("18446744073709551616").unwrap().as_u64().is_err());
+        assert!(parse_json("18446744073709551616")
+            .unwrap()
+            .as_u64()
+            .is_err());
         assert!(parse_json(r#""\u+041""#).is_err());
 
         let mut nested_ok = JsonValue::Null;
