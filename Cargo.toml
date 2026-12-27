@@ -1,0 +1,22 @@
+[package]
+name = "smart-betting-system"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Simulation-only Dixon-Coles football probability engine with Shin/multiplicative devigging and fractional Kelly sizing."
+repository = "https://github.com/anuragmanoj/smart-betting-system"
+
+[lib]
+name = "smart_betting_system"
+path = "src/lib.rs"
+
+[[bin]]
+name = "smart-betting-system"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
