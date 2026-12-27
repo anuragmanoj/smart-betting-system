@@ -233,11 +233,22 @@ pub fn simulate_bankroll(
         let odds_arr = event.odds.as_array();
         let payout = stakes[out_idx] * odds_arr[out_idx];
         let pnl = payout - event_stake;
-        if event_stake > 0.0 {
-            bets_placed += 1;
-            total_staked += event_stake;
+        if !payout.is_finite() || !pnl.is_finite() {
+            return Err(DomainError::InvalidBankroll(bankroll));
         }
-        bankroll = (bankroll + pnl).max(0.0);
+        let placed = stakes.iter().filter(|&&s| s > 0.0).count();
+        if placed > 0 {
+            bets_placed += placed;
+            total_staked += event_stake;
+            if !total_staked.is_finite() {
+                return Err(DomainError::InvalidStake(total_staked));
+            }
+        }
+        let next_bankroll = bankroll + pnl;
+        if !next_bankroll.is_finite() {
+            return Err(DomainError::InvalidBankroll(next_bankroll));
+        }
+        bankroll = next_bankroll.max(0.0);
         if bankroll > peak {
             peak = bankroll;
         }
@@ -276,6 +287,15 @@ pub fn simulate_bankroll(
     let n = events.len();
     let brier_score = if n > 0 { brier_sum / n as f64 } else { 0.0 };
     let log_loss = if n > 0 { log_loss_sum / n as f64 } else { 0.0 };
+    if !net_profit.is_finite()
+        || !roi.is_finite()
+        || !brier_score.is_finite()
+        || !log_loss.is_finite()
+    {
+        return Err(DomainError::InvalidParams(
+            "non-finite simulation summary metric",
+        ));
+    }
 
     Ok(SimSummary {
         initial_bankroll: config.initial_bankroll,
@@ -406,5 +426,43 @@ mod tests {
         assert!(summary.final_bankroll > 0.0);
         assert!(summary.steps[0].total_stake <= 500.0 * 0.10 + 1e-12);
         assert!(summary.brier_score > 0.0 && summary.log_loss > 0.0);
+    }
+
+    #[test]
+    fn simulator_counts_multiple_bets_and_rejects_overflow() {
+        let cfg = SimConfig::virtual_default(1000.0);
+        let two_bet_event = vec![SimEvent {
+            model_probs: OutcomeProbs {
+                home: 0.4,
+                draw: 0.35,
+                away: 0.25,
+            },
+            odds: MarketOdds {
+                home: 4.0,
+                draw: 4.0,
+                away: 3.0,
+            },
+            outcome: Outcome::Home,
+            devig: DevigMethod::Multiplicative,
+        }];
+        let summary = simulate_bankroll(&two_bet_event, &cfg).unwrap();
+        assert_eq!(summary.bets_placed, 2);
+
+        let huge_cfg = SimConfig::virtual_default(1e305);
+        let huge_event = vec![SimEvent {
+            model_probs: OutcomeProbs {
+                home: 0.8,
+                draw: 0.1,
+                away: 0.1,
+            },
+            odds: MarketOdds {
+                home: 1e10,
+                draw: 5.0,
+                away: 5.0,
+            },
+            outcome: Outcome::Home,
+            devig: DevigMethod::Multiplicative,
+        }];
+        assert!(simulate_bankroll(&huge_event, &huge_cfg).is_err());
     }
 }
