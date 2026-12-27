@@ -98,6 +98,10 @@ Only items matching `game["sport"]` with `published_utc` strictly earlier than `
 - **The Guardian Sport RSS (`guardian_sport_rss`):** Covers all 7 sports (`https://www.theguardian.com/help/feeds`, personal/non-commercial aggregator use).
 - **ESPN RSS (`espn_rss`):** Covers `soccer`, `basketball`, `american_football`, `ice_hockey`, and `baseball` (`https://www.espn.com/espn/news/story?page=rssinfo`, unmodified headlines with attribution and direct `espn.com` article links).
 
+### Source Caution
+
+`pinnacle` and `challenger_tennis` come from one author's recently created repositories. The author declares the licences above, and match IDs refer to Flashscore, so the right to relicense the original prices is not independently confirmed. Use them for private research, and check the rights before publishing or redistributing the data.
+
 ### Leads Checked and Excluded
 
 - **`football-data.co.uk` (`soccer`):** Excluded. `https://football-data.co.uk/data.php` states that data is for private individuals only and explicitly forbids automated bots/scrapers and commercial or data-training products, with no open redistribution licence.

@@ -41,3 +41,10 @@
 - **Summary:** Replay shared-format game rows locally with independent sport and league Elo histories. Use Davidson draw weights for soccer backtests and retain Dixon-Coles for soccer fitting and prediction. Freeze all predictions and stake requests at each UTC start, or across the date if any time is unknown. Settle each group once with the existing virtual-only Kelly guards. Reject duplicate JSON keys so a later field cannot silently replace a mode or limit.
 - **Rationale:** Repeated full-history fits grow expensive as the history expands. Online updates require one pass after sorting and can learn from outcomes without scores. Separating all-game and price-matched accuracy prevents missing odds from biasing the model versus market comparison. Each sport has a standalone bankroll, while the overall run shares capital across sports. Paired settlement-group resampling preserves simultaneous exposure and stake weights. Earlier starts are assumed settled because finish times are unavailable.
 - **Alternatives considered:** Refit Dixon-Coles before every soccer group (repeated optimization), process ties in file order (leaks results and reuses winnings), discard all unpriced rows (loses training and accuracy data), or bootstrap individual returns (breaks same-time groups and ignores stake size).
+
+## ADR-007: Optional data feeds kept outside the engine
+- **Status:** Accepted
+- **Date:** 2026-12-27
+- **Summary:** Keep downloads in a separate standard-library Python package, `feeds/`. It writes the games file that `backtest` reads, allows only listed HTTPS hosts, and never places bets.
+- **Rationale:** Real results and odds are needed to test the models, while the Rust engine keeps its zero-dependency, offline guarantee.
+- **Alternatives considered:** A network client in the Rust crate (breaks ADR-001), or committing datasets (repository size and redistribution terms).

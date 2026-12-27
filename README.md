@@ -1,6 +1,6 @@
 # smart-betting-system
 
-> **Disclaimer — Simulation & Research Only:** The Rust engine is strictly a virtual/paper-trading mathematical simulation engine for statistical modeling research. It contains **no** network clients, **no** bookmaker integrations, **no** payment or wallet code, and **no** real-money execution path. Live/real-money modes are rejected at parse and validation time with `SimulationOnlyError`. Do not treat synthetic simulations as financial or wagering advice.
+> **Disclaimer — Simulation & Research Only:** The Rust engine is strictly a virtual/paper-trading mathematical simulation engine for statistical modeling research. The engine contains **no** network clients, and the repository has **no** bookmaker integrations, **no** payment or wallet code, and **no** real-money execution path. Live/real-money modes are rejected at parse and validation time with `SimulationOnlyError`. Do not treat synthetic simulations as financial or wagering advice.
 
 Zero-dependency Rust 2021 (`#![forbid(unsafe_code)]`, empty `[dependencies]`) implementation of:
 - **Dixon-Coles (1997)** time-decayed bivariate Poisson MLE with analytical gradients, projected L-BFGS optimization, `sum(attack) = 0` identifiability, infeasible low-score `tau` rejection, and `0..=10` 1X2 probability inference with unseen-team league-mean fallback.
@@ -114,6 +114,23 @@ Each entry of `by_sport` runs with its own starting bankroll. `overall` replays 
 - Select at most one outcome per complete market, the highest positive `probability × decimal_odds − 1` meeting `min_edge` (0.02 means 2% expected net return per unit). Fractional Kelly sizes each stake against the group's opening balance. The per-game cap cannot exceed 25%. If requests exceed the balance, shrink all proportionally. Settle once per group.
 - `bets`, `staked` and `profit` count settled virtual exposure. `roi` is profit divided by stakes. `max_drawdown` is the largest fractional fall from a prior balance peak, including the initial balance. Empty counts are zero and unavailable measurements are null.
 - `roi_ci95` is the 2.5th and 97.5th percentile interval from 2,000 seeded resamples of whole betting groups with replacement. Each resample divides summed profit by summed stake. Fewer than two betting groups give null. This describes realized stakes under independent groups. It does not refit ratings, replay compounding or account for serial dependence and parameter selection. Keep a separate holdout for evaluation.
+
+## Real-Data Backtest
+
+The optional [`feeds`](feeds/README.md) package downloads results and odds in the format the `backtest` command reads. It is separate from the engine, which stays offline.
+
+First run, with settings chosen before looking at results (quarter Kelly, 2% stake cap, 3% minimum edge, 100-game warm-up per league):
+
+| Sport | Bets | ROI | 95% interval | Log loss: model | Log loss: market |
+| --- | ---: | ---: | --- | ---: | ---: |
+| American football | 554 | -9.9% | -22.3% to 3.4% | 0.639 | 0.604 |
+| Baseball | 1,646 | -1.1% | -6.6% to 4.7% | 0.684 | 0.677 |
+| Basketball | 1,008 | -7.8% | -18.6% to 2.5% | 0.621 | 0.582 |
+| Ice hockey | 937 | -8.6% | -17.4% to 0.4% | 0.673 | 0.654 |
+| Soccer | 6,665 | -14.4% | -27.2% to -2.6% | 1.029 | 0.982 |
+| Tennis | 3,965 | -7.9% | -14.6% to -1.1% | 0.658 | 0.595 |
+
+The market forecast better than the model in every sport, so this Elo baseline has no demonstrated edge. Cricket has results but no free odds. Odds cover one season, except American football with three.
 
 ## Verified Benchmark Summary
 
