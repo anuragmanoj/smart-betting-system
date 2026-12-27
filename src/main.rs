@@ -90,8 +90,8 @@ fn run_simulate(input: &str) -> Result<String, String> {
     let events = decode_sim_events(events_val).map_err(|e| e.to_string())?;
 
     let start = Instant::now();
-    let summary = smart_betting_system::kelly::simulate_bankroll(&events, &cfg)
-        .map_err(|e| e.to_string())?;
+    let summary =
+        smart_betting_system::kelly::simulate_bankroll(&events, &cfg).map_err(|e| e.to_string())?;
     let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
     encode_sim_summary(&summary, elapsed_ms)
         .to_json_string()

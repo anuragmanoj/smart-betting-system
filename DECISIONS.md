@@ -27,3 +27,10 @@
 - **Summary:** Expose `fit`, `predict`, and `simulate` subcommands communicating via JSON on stdin/stdout using a custom bounded-depth parser/serializer (`src/json_io.rs`), paired with a thin stdlib Python subprocess wrapper.
 - **Rationale:** Keeps all I/O strictly local with no sockets or servers while making benchmarking and notebook integration straightforward.
 - **Alternatives considered:** HTTP daemon or C FFI bindings (rejected for attack surface and packaging complexity).
+
+## ADR-005: Exact Unsigned Integer Tokens & Infeasible Tau Trial Rejection
+- **Status:** Accepted
+- **Date:** 2026-12-27
+- **Summary:** Preserve exact unsigned integer JSON tokens via `JsonValue::UInt(u64)` (rejecting `>= 2^53` float tokens in `as_u64()`), enforce `MAX_JSON_DEPTH` on both parse and serialize paths, validate all four low-score `tau` factors strictly above `MIN_TAU` during MLE line search while retaining `MIN_TAU` clamping on public `tau_correction`, and guard all bankroll simulator output metrics with `is_finite()`.
+- **Rationale:** Closes subtle boundary rounding, stack-recursion, and MLE-bias edge cases surfaced during code review without introducing external dependencies.
+- **Alternatives considered:** Relying solely on `f64` tokens in JSON or clamping negative `tau` silently inside MLE (rejected because `u64::MAX` rounds upward in `f64` and silent clamping biases likelihood gradients).

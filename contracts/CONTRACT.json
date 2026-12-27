@@ -1,7 +1,7 @@
 {
   "repo": "anuragmanoj/smart-betting-system",
   "version": 1,
-  "passes": false,
+  "passes": true,
   "safety": {
     "execution_mode": "virtual_only",
     "zero_external_rust_deps": true,
@@ -16,7 +16,7 @@
       "title": "Domain types, validation & safety invariants",
       "repro_cmd": "cargo test --lib domain",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib domain",
-      "passes": false
+      "passes": true
     },
     {
       "id": "i2",
@@ -24,7 +24,7 @@
       "title": "Dixon-Coles bivariate Poisson MLE engine",
       "repro_cmd": "cargo test --lib dixon_coles",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib dixon_coles",
-      "passes": false
+      "passes": true
     },
     {
       "id": "i3",
@@ -32,7 +32,7 @@
       "title": "Shin/multiplicative devigging, fractional Kelly & bankroll simulator",
       "repro_cmd": "cargo test --lib kelly",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib kelly",
-      "passes": false
+      "passes": true
     },
     {
       "id": "i4",
@@ -40,7 +40,7 @@
       "title": "Zero-dependency JSON codec, CLI & Python subprocess adapter",
       "repro_cmd": "cargo test --lib json_io && python3 -m py_compile python/smart_betting_adapter.py",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --lib json_io && python3 -m py_compile python/smart_betting_adapter.py",
-      "passes": false
+      "passes": true
     },
     {
       "id": "i5",
@@ -48,7 +48,7 @@
       "title": "Unit, edge-case & determinism integration tests",
       "repro_cmd": "cargo test --tests",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test",
-      "passes": false
+      "passes": true
     },
     {
       "id": "i6",
@@ -56,12 +56,17 @@
       "title": "Reproducible benchmark harness vs pure-Python baseline + results/docs",
       "repro_cmd": "python3 benchmarks/bench.py --verify",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release && python3 benchmarks/bench.py --verify",
-      "passes": false
+      "passes": true
     }
   ],
   "performance_target": {
     "workload": "1000 matches MLE fit + 500 fixture 1X2 predictions + Kelly simulation",
     "probability_tolerance": 1e-6,
     "min_speedup_vs_python": 10.0
+  },
+  "last_verified_benchmark": {
+    "subprocess_end_to_end_speedup": 50.19,
+    "in_engine_compute_speedup": 64.1,
+    "max_1x2_prob_diff": 4.5563408601623223e-10
   }
 }
