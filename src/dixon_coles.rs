@@ -457,3 +457,125 @@ pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult
         converged,
     })
 }
+
+fn team_strengths(params: &DixonColesParams, team_id: u32) -> (f64, f64) {
+    let idx = team_id as usize;
+    if idx < params.attack.len() {
+        (params.attack[idx], params.defense[idx])
+    } else {
+        let len = params.attack.len() as f64;
+        let mean_att = params.attack.iter().sum::<f64>() / len;
+        let mean_def = params.defense.iter().sum::<f64>() / len;
+        (mean_att, mean_def)
+    }
+}
+
+/// Compute expected `(lambda, mu)` goals for a fixture, falling back to league mean for unseen teams.
+pub fn expected_goals(params: &DixonColesParams, fixture: Fixture) -> Result<(f64, f64), DomainError> {
+    params.validate()?;
+    if fixture.home == fixture.away {
+        return Err(DomainError::SameTeamMatch(fixture.home.0));
+    }
+    let (att_h, def_h) = team_strengths(params, fixture.home.0);
+    let (att_a, def_a) = team_strengths(params, fixture.away.0);
+    let eh = (att_h + def_a + params.home_adv).clamp(ETA_MIN, ETA_MAX);
+    let ea = (att_a + def_h).clamp(ETA_MIN, ETA_MAX);
+    Ok((eh.exp(), ea.exp()))
+}
+
+/// Compute normalized `(max_goals + 1) x (max_goals + 1)` scoreline probability matrix.
+pub fn predict_score_matrix(
+    params: &DixonColesParams,
+    fixture: Fixture,
+    max_goals: usize,
+) -> Result<Vec<Vec<f64>>, DomainError> {
+    if max_goals == 0 || max_goals > 30 {
+        return Err(DomainError::InvalidParams("max_goals must be in 1..=30"));
+    }
+    let (lam, mu) = expected_goals(params, fixture)?;
+    let size = max_goals + 1;
+    let mut px = Vec::with_capacity(size);
+    let mut py = Vec::with_capacity(size);
+    let exp_lam = (-lam).exp();
+    let exp_mu = (-mu).exp();
+    let mut lam_pow = 1.0_f64;
+    let mut mu_pow = 1.0_f64;
+    let mut fact = 1.0_f64;
+    for g in 0..=max_goals {
+        if g > 0 {
+            lam_pow *= lam;
+            mu_pow *= mu;
+            fact *= g as f64;
+        }
+        px.push(exp_lam * lam_pow / fact);
+        py.push(exp_mu * mu_pow / fact);
+    }
+
+    let mut matrix = vec![vec![0.0; size]; size];
+    let mut total = 0.0;
+    for (x, &px_val) in px.iter().enumerate() {
+        let xu = u8::try_from(x).unwrap_or(u8::MAX);
+        for (y, &py_val) in py.iter().enumerate() {
+            let yu = u8::try_from(y).unwrap_or(u8::MAX);
+            let tau = tau_correction(xu, yu, lam, mu, params.rho);
+            let cell = tau * px_val * py_val;
+            matrix[x][y] = cell;
+            total += cell;
+        }
+    }
+
+    if !total.is_finite() || total <= 0.0 {
+        return Err(DomainError::InvalidParams(
+            "degenerate score probability matrix",
+        ));
+    }
+    for row in &mut matrix {
+        for cell in row {
+            *cell /= total;
+        }
+    }
+    Ok(matrix)
+}
+
+/// Predict normalized 1X2 outcome probabilities over goal grid `0..=max_goals`.
+pub fn predict_1x2(
+    params: &DixonColesParams,
+    fixture: Fixture,
+    max_goals: usize,
+) -> Result<OutcomeProbs, DomainError> {
+    let matrix = predict_score_matrix(params, fixture, max_goals)?;
+    let mut p_home = 0.0;
+    let mut p_draw = 0.0;
+    let mut p_away = 0.0;
+    for (x, row) in matrix.iter().enumerate() {
+        for (y, &val) in row.iter().enumerate() {
+            if x > y {
+                p_home += val;
+            } else if x == y {
+                p_draw += val;
+            } else {
+                p_away += val;
+            }
+        }
+    }
+    let probs = OutcomeProbs {
+        home: p_home,
+        draw: p_draw,
+        away: p_away,
+    };
+    probs.validate(1e-9)?;
+    Ok(probs)
+}
+
+/// Predict 1X2 probabilities for a batch of fixtures.
+pub fn predict_fixtures(
+    params: &DixonColesParams,
+    fixtures: &[Fixture],
+    max_goals: usize,
+) -> Result<Vec<OutcomeProbs>, DomainError> {
+    let mut out = Vec::with_capacity(fixtures.len());
+    for &fixture in fixtures {
+        out.push(predict_1x2(params, fixture, max_goals)?);
+    }
+    Ok(out)
+}
