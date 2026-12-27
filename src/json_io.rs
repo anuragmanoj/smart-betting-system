@@ -3,6 +3,13 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use crate::dixon_coles::{FitConfig, FitResult};
+use crate::domain::{
+    DixonColesParams, DomainError, ExecutionMode, Fixture, MarketOdds, Match, Outcome,
+    OutcomeProbs, SimConfig, TeamId,
+};
+use crate::kelly::{DevigMethod, SimEvent, SimSummary};
+
 /// Maximum permitted nesting depth for JSON arrays and objects.
 pub const MAX_JSON_DEPTH: usize = 64;
 
@@ -407,4 +414,264 @@ impl<'a> Parser<'a> {
         }
         Ok(JsonValue::Number(val))
     }
+}
+
+fn req<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> Result<&'a JsonValue, JsonError> {
+    obj.get(key)
+        .ok_or_else(|| JsonError(format!("missing required field '{key}'")))
+}
+
+fn map_domain<T>(res: Result<T, DomainError>) -> Result<T, JsonError> {
+    res.map_err(|e| JsonError(e.to_string()))
+}
+
+fn to_u32(val: &JsonValue, field: &str) -> Result<u32, JsonError> {
+    let raw = val.as_u64()?;
+    u32::try_from(raw).map_err(|_| JsonError(format!("field '{field}' overflows u32")))
+}
+
+fn to_u8(val: &JsonValue, field: &str) -> Result<u8, JsonError> {
+    let raw = val.as_u64()?;
+    u8::try_from(raw).map_err(|_| JsonError(format!("field '{field}' overflows u8")))
+}
+
+/// Decode a list of completed matches from a JSON array.
+pub fn decode_matches(val: &JsonValue) -> Result<Vec<Match>, JsonError> {
+    let arr = val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let obj = item.as_object()?;
+        let m = Match {
+            home: TeamId(to_u32(req(obj, "home")?, "home")?),
+            away: TeamId(to_u32(req(obj, "away")?, "away")?),
+            home_goals: to_u8(req(obj, "home_goals")?, "home_goals")?,
+            away_goals: to_u8(req(obj, "away_goals")?, "away_goals")?,
+            days_ago: req(obj, "days_ago")?.as_f64()?,
+        };
+        map_domain(m.validate())?;
+        out.push(m);
+    }
+    Ok(out)
+}
+
+/// Decode optional Dixon-Coles fitting configuration.
+pub fn decode_fit_config(val: Option<&JsonValue>) -> Result<FitConfig, JsonError> {
+    let mut cfg = FitConfig::default();
+    if let Some(v) = val {
+        let obj = v.as_object()?;
+        if let Some(x) = obj.get("xi") {
+            cfg.xi = x.as_f64()?;
+        }
+        if let Some(x) = obj.get("l2_reg") {
+            cfg.l2_reg = x.as_f64()?;
+        }
+        if let Some(x) = obj.get("max_iter") {
+            let n = x.as_u64()?;
+            cfg.max_iter =
+                usize::try_from(n).map_err(|_| JsonError("max_iter overflows usize".to_owned()))?;
+        }
+        if let Some(x) = obj.get("tol") {
+            cfg.tol = x.as_f64()?;
+        }
+    }
+    map_domain(cfg.validate())?;
+    Ok(cfg)
+}
+
+/// Decode fitted Dixon-Coles parameters from a JSON object.
+pub fn decode_params(val: &JsonValue) -> Result<DixonColesParams, JsonError> {
+    let obj = val.as_object()?;
+    let attack = req(obj, "attack")?
+        .as_array()?
+        .iter()
+        .map(JsonValue::as_f64)
+        .collect::<Result<Vec<_>, _>>()?;
+    let defense = req(obj, "defense")?
+        .as_array()?
+        .iter()
+        .map(JsonValue::as_f64)
+        .collect::<Result<Vec<_>, _>>()?;
+    let params = DixonColesParams {
+        attack,
+        defense,
+        home_adv: req(obj, "home_adv")?.as_f64()?,
+        rho: req(obj, "rho")?.as_f64()?,
+    };
+    map_domain(params.validate())?;
+    Ok(params)
+}
+
+/// Encode fitted Dixon-Coles parameters as JSON value.
+#[must_use]
+pub fn encode_params(params: &DixonColesParams) -> JsonValue {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "attack".to_owned(),
+        JsonValue::Array(params.attack.iter().copied().map(JsonValue::Number).collect()),
+    );
+    map.insert(
+        "defense".to_owned(),
+        JsonValue::Array(params.defense.iter().copied().map(JsonValue::Number).collect()),
+    );
+    map.insert("home_adv".to_owned(), JsonValue::Number(params.home_adv));
+    map.insert("rho".to_owned(), JsonValue::Number(params.rho));
+    JsonValue::Object(map)
+}
+
+/// Encode full fit result with timing metadata.
+#[must_use]
+pub fn encode_fit_result(res: &FitResult, elapsed_ms: f64) -> JsonValue {
+    let mut map = BTreeMap::new();
+    map.insert("params".to_owned(), encode_params(&res.params));
+    map.insert(
+        "log_likelihood".to_owned(),
+        JsonValue::Number(res.log_likelihood),
+    );
+    map.insert(
+        "iterations".to_owned(),
+        JsonValue::Number(res.iterations as f64),
+    );
+    map.insert("converged".to_owned(), JsonValue::Bool(res.converged));
+    map.insert("elapsed_ms".to_owned(), JsonValue::Number(elapsed_ms));
+    JsonValue::Object(map)
+}
+
+/// Decode fixture list from a JSON array.
+pub fn decode_fixtures(val: &JsonValue) -> Result<Vec<Fixture>, JsonError> {
+    let arr = val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let obj = item.as_object()?;
+        let f = Fixture {
+            home: TeamId(to_u32(req(obj, "home")?, "home")?),
+            away: TeamId(to_u32(req(obj, "away")?, "away")?),
+        };
+        out.push(f);
+    }
+    Ok(out)
+}
+
+/// Encode 1X2 probabilities as JSON object.
+#[must_use]
+pub fn encode_probs(p: &OutcomeProbs) -> JsonValue {
+    let mut map = BTreeMap::new();
+    map.insert("home".to_owned(), JsonValue::Number(p.home));
+    map.insert("draw".to_owned(), JsonValue::Number(p.draw));
+    map.insert("away".to_owned(), JsonValue::Number(p.away));
+    JsonValue::Object(map)
+}
+
+/// Decode simulation config enforcing `ExecutionMode::VirtualOnly`.
+pub fn decode_sim_config(val: &JsonValue) -> Result<SimConfig, JsonError> {
+    let obj = val.as_object()?;
+    let mode_raw = req(obj, "mode")?.as_str()?;
+    let mode = ExecutionMode::parse(mode_raw).map_err(|e| JsonError(e.to_string()))?;
+    let cfg = SimConfig {
+        mode,
+        kelly_fraction: req(obj, "kelly_fraction")?.as_f64()?,
+        max_stake_pct: req(obj, "max_stake_pct")?.as_f64()?,
+        initial_bankroll: req(obj, "initial_bankroll")?.as_f64()?,
+    };
+    map_domain(cfg.validate())?;
+    Ok(cfg)
+}
+
+/// Decode simulation events from a JSON array.
+pub fn decode_sim_events(val: &JsonValue) -> Result<Vec<SimEvent>, JsonError> {
+    let arr = val.as_array()?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let obj = item.as_object()?;
+        let p_obj = req(obj, "probs")?.as_object()?;
+        let model_probs = OutcomeProbs {
+            home: req(p_obj, "home")?.as_f64()?,
+            draw: req(p_obj, "draw")?.as_f64()?,
+            away: req(p_obj, "away")?.as_f64()?,
+        };
+        let o_obj = req(obj, "odds")?.as_object()?;
+        let odds = MarketOdds {
+            home: req(o_obj, "home")?.as_f64()?,
+            draw: req(o_obj, "draw")?.as_f64()?,
+            away: req(o_obj, "away")?.as_f64()?,
+        };
+        let outcome = map_domain(Outcome::parse(req(obj, "outcome")?.as_str()?))?;
+        let devig = match obj.get("devig") {
+            Some(v) => map_domain(DevigMethod::parse(v.as_str()?))?,
+            None => DevigMethod::Multiplicative,
+        };
+        out.push(SimEvent {
+            model_probs,
+            odds,
+            outcome,
+            devig,
+        });
+    }
+    Ok(out)
+}
+
+/// Encode bankroll simulation summary and per-step ledger.
+#[must_use]
+pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
+    let mut map = BTreeMap::new();
+    map.insert(
+        "mode".to_owned(),
+        JsonValue::String(ExecutionMode::VirtualOnly.as_str().to_owned()),
+    );
+    map.insert(
+        "initial_bankroll".to_owned(),
+        JsonValue::Number(summary.initial_bankroll),
+    );
+    map.insert(
+        "final_bankroll".to_owned(),
+        JsonValue::Number(summary.final_bankroll),
+    );
+    map.insert(
+        "total_staked".to_owned(),
+        JsonValue::Number(summary.total_staked),
+    );
+    map.insert(
+        "net_profit".to_owned(),
+        JsonValue::Number(summary.net_profit),
+    );
+    map.insert("roi".to_owned(), JsonValue::Number(summary.roi));
+    map.insert(
+        "max_drawdown".to_owned(),
+        JsonValue::Number(summary.max_drawdown),
+    );
+    map.insert(
+        "bets_placed".to_owned(),
+        JsonValue::Number(summary.bets_placed as f64),
+    );
+    map.insert(
+        "brier_score".to_owned(),
+        JsonValue::Number(summary.brier_score),
+    );
+    map.insert("log_loss".to_owned(), JsonValue::Number(summary.log_loss));
+    map.insert("elapsed_ms".to_owned(), JsonValue::Number(elapsed_ms));
+
+    let steps = summary
+        .steps
+        .iter()
+        .map(|s| {
+            let mut sm = BTreeMap::new();
+            sm.insert("index".to_owned(), JsonValue::Number(s.index as f64));
+            sm.insert("fair_probs".to_owned(), encode_probs(&s.fair_probs));
+            sm.insert(
+                "stake_fracs".to_owned(),
+                JsonValue::Array(s.stake_fracs.iter().copied().map(JsonValue::Number).collect()),
+            );
+            sm.insert(
+                "total_stake".to_owned(),
+                JsonValue::Number(s.total_stake),
+            );
+            sm.insert("pnl".to_owned(), JsonValue::Number(s.pnl));
+            sm.insert(
+                "bankroll_after".to_owned(),
+                JsonValue::Number(s.bankroll_after),
+            );
+            JsonValue::Object(sm)
+        })
+        .collect();
+    map.insert("steps".to_owned(), JsonValue::Array(steps));
+    JsonValue::Object(map)
 }
