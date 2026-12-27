@@ -129,7 +129,8 @@ pub fn neg_log_likelihood_and_grad(
 
         let hx = f64::from(m.home_goals);
         let ay = f64::from(m.away_goals);
-        let pois_ll = hx * eh - lam - log_factorial(m.home_goals) + ay * ea - mu
+        let pois_ll = hx * eh - lam - log_factorial(m.home_goals) + ay * ea
+            - mu
             - log_factorial(m.away_goals);
 
         let (raw_tau, dtau_dh, dtau_da, dtau_dr) = match (m.home_goals, m.away_goals) {
@@ -282,11 +283,7 @@ fn lbfgs_direction(
     let last = m - 1;
     let yy = dot(&y_hist[last], &y_hist[last]);
     let sy = dot(&s_hist[last], &y_hist[last]);
-    let gamma = if yy > 1e-18 && sy > 0.0 {
-        sy / yy
-    } else {
-        1.0
-    };
+    let gamma = if yy > 1e-18 && sy > 0.0 { sy / yy } else { 1.0 };
     for qk in &mut q {
         *qk *= gamma;
     }
@@ -335,7 +332,8 @@ pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult
     let mut trial_x = vec![0.0; dim];
     let mut trial_g = vec![0.0; dim];
 
-    let mut f = neg_log_likelihood_and_grad(&x, matches, n_teams, config.xi, config.l2_reg, &mut grad);
+    let mut f =
+        neg_log_likelihood_and_grad(&x, matches, n_teams, config.xi, config.l2_reg, &mut grad);
     let mut proj_g = grad.clone();
     project_grad_rho(&x, &mut proj_g, rho_idx);
 
@@ -353,49 +351,67 @@ pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult
         }
         iterations = iter;
 
-        let mut dir = lbfgs_direction(&grad, &s_hist, &y_hist, &rho_hist);
-        let mut gtd = dot(&grad, &dir);
+        let mut dir = lbfgs_direction(&proj_g, &s_hist, &y_hist, &rho_hist);
+        if (x[rho_idx] <= -RHO_FIT_BOUND && dir[rho_idx] < 0.0)
+            || (x[rho_idx] >= RHO_FIT_BOUND && dir[rho_idx] > 0.0)
+        {
+            dir[rho_idx] = 0.0;
+        }
+        let mut gtd = dot(&proj_g, &dir);
         if !gtd.is_finite() || gtd >= -1e-16 {
             s_hist.clear();
             y_hist.clear();
             rho_hist.clear();
-            dir = grad.iter().map(|v| -*v).collect();
-            gtd = dot(&grad, &dir);
+            dir = proj_g.iter().map(|v| -*v).collect();
+            gtd = dot(&proj_g, &dir);
         }
 
         let mut step = 1.0_f64;
         let mut accepted = false;
         let mut f_new = f;
+        let mut retried_sd = false;
 
-        for _ in 0..32 {
-            for k in 0..dim {
-                trial_x[k] = x[k] + step * dir[k];
+        loop {
+            for _ in 0..32 {
+                for k in 0..dim {
+                    trial_x[k] = x[k] + step * dir[k];
+                }
+                trial_x[rho_idx] = trial_x[rho_idx].clamp(-RHO_FIT_BOUND, RHO_FIT_BOUND);
+
+                let cand_f = neg_log_likelihood_and_grad(
+                    &trial_x,
+                    matches,
+                    n_teams,
+                    config.xi,
+                    config.l2_reg,
+                    &mut trial_g,
+                );
+
+                // Actual directional progress accounting for projection of rho.
+                let actual_gtd: f64 = (0..dim).map(|k| grad[k] * (trial_x[k] - x[k])).sum();
+                let armijo_rhs = if actual_gtd < 0.0 {
+                    f + 1e-4 * actual_gtd
+                } else {
+                    f + 1e-4 * step * gtd
+                };
+
+                if cand_f.is_finite() && cand_f <= armijo_rhs {
+                    f_new = cand_f;
+                    accepted = true;
+                    break;
+                }
+                step *= 0.5;
             }
-            trial_x[rho_idx] = trial_x[rho_idx].clamp(-RHO_FIT_BOUND, RHO_FIT_BOUND);
-
-            let cand_f = neg_log_likelihood_and_grad(
-                &trial_x,
-                matches,
-                n_teams,
-                config.xi,
-                config.l2_reg,
-                &mut trial_g,
-            );
-
-            // Actual directional progress accounting for projection of rho.
-            let actual_gtd: f64 = (0..dim).map(|k| grad[k] * (trial_x[k] - x[k])).sum();
-            let armijo_rhs = if actual_gtd < 0.0 {
-                f + 1e-4 * actual_gtd
-            } else {
-                f + 1e-4 * step * gtd
-            };
-
-            if cand_f.is_finite() && cand_f <= armijo_rhs {
-                f_new = cand_f;
-                accepted = true;
+            if accepted || retried_sd || s_hist.is_empty() {
                 break;
             }
-            step *= 0.5;
+            retried_sd = true;
+            s_hist.clear();
+            y_hist.clear();
+            rho_hist.clear();
+            dir = proj_g.iter().map(|v| -*v).collect();
+            gtd = dot(&proj_g, &dir);
+            step = 1.0;
         }
 
         if !accepted {
@@ -404,8 +420,10 @@ pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult
             break;
         }
 
+        let mut trial_proj_g = trial_g.clone();
+        project_grad_rho(&trial_x, &mut trial_proj_g, rho_idx);
         let s: Vec<f64> = (0..dim).map(|k| trial_x[k] - x[k]).collect();
-        let y: Vec<f64> = (0..dim).map(|k| trial_g[k] - grad[k]).collect();
+        let y: Vec<f64> = (0..dim).map(|k| trial_proj_g[k] - proj_g[k]).collect();
         let sy = dot(&s, &y);
         if sy.is_finite() && sy > 1e-12 {
             if s_hist.len() == mem {
@@ -420,9 +438,8 @@ pub fn fit_dixon_coles(matches: &[Match], config: FitConfig) -> Result<FitResult
 
         x.copy_from_slice(&trial_x);
         grad.copy_from_slice(&trial_g);
+        proj_g.copy_from_slice(&trial_proj_g);
         f = f_new;
-        proj_g.copy_from_slice(&grad);
-        project_grad_rho(&x, &mut proj_g, rho_idx);
 
         if inf_norm(&proj_g) <= config.tol {
             converged = true;
@@ -471,7 +488,10 @@ fn team_strengths(params: &DixonColesParams, team_id: u32) -> (f64, f64) {
 }
 
 /// Compute expected `(lambda, mu)` goals for a fixture, falling back to league mean for unseen teams.
-pub fn expected_goals(params: &DixonColesParams, fixture: Fixture) -> Result<(f64, f64), DomainError> {
+pub fn expected_goals(
+    params: &DixonColesParams,
+    fixture: Fixture,
+) -> Result<(f64, f64), DomainError> {
     params.validate()?;
     if fixture.home == fixture.away {
         return Err(DomainError::SameTeamMatch(fixture.home.0));
@@ -578,4 +598,135 @@ pub fn predict_fixtures(
         out.push(predict_1x2(params, fixture, max_goals)?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::TeamId;
+
+    fn sample_matches() -> Vec<Match> {
+        let mut out = Vec::new();
+        let scores = [
+            (0, 1, 2, 0),
+            (1, 0, 1, 1),
+            (0, 2, 3, 1),
+            (2, 0, 0, 2),
+            (1, 2, 2, 1),
+            (2, 1, 1, 2),
+            (0, 3, 2, 1),
+            (3, 0, 0, 0),
+            (1, 3, 1, 0),
+            (3, 1, 1, 2),
+            (2, 3, 2, 0),
+            (3, 2, 1, 1),
+        ];
+        for round in 0..4 {
+            for (idx, &(h, a, hg, ag)) in scores.iter().enumerate() {
+                // Include high-scoring and draw variety across rounds.
+                let (hg_r, ag_r) = match (round, idx % 4) {
+                    (1, 0) => (hg + 1, ag),
+                    (2, 1) => (hg, ag + 1),
+                    (3, 2) => (1, 0),
+                    (3, 3) => (0, 1),
+                    _ => (hg, ag),
+                };
+                out.push(Match {
+                    home: TeamId(h),
+                    away: TeamId(a),
+                    home_goals: hg_r,
+                    away_goals: ag_r,
+                    days_ago: ((round * 12 + idx) as f64) * 5.0,
+                });
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tau_clamps_non_positive_values() {
+        assert_eq!(tau_correction(0, 0, 5.0, 5.0, 0.5), MIN_TAU);
+        assert_eq!(tau_correction(1, 0, 1.5, 2.0, -0.8), MIN_TAU);
+        assert_eq!(tau_correction(2, 1, 1.5, 1.2, 0.9), 1.0);
+    }
+
+    #[test]
+    fn analytical_gradient_matches_finite_differences() {
+        let matches = sample_matches();
+        let n = 4;
+        let x = vec![0.3, -0.1, 0.15, -0.35, -0.2, 0.1, 0.05, 0.25, 0.22, -0.08];
+        let mut grad = vec![0.0; x.len()];
+        let _ = neg_log_likelihood_and_grad(&x, &matches, n, 0.002, 1e-3, &mut grad);
+
+        let eps = 1e-6;
+        let mut unused = vec![0.0; x.len()];
+        for k in 0..x.len() {
+            let mut xp = x.clone();
+            let mut xm = x.clone();
+            xp[k] += eps;
+            xm[k] -= eps;
+            let fp = neg_log_likelihood_and_grad(&xp, &matches, n, 0.002, 1e-3, &mut unused);
+            let fm = neg_log_likelihood_and_grad(&xm, &matches, n, 0.002, 1e-3, &mut unused);
+            let fd = (fp - fm) / (2.0 * eps);
+            assert!(
+                (grad[k] - fd).abs() < 1e-5,
+                "grad mismatch at {k}: analytic={} numeric={fd}",
+                grad[k]
+            );
+        }
+    }
+
+    #[test]
+    fn fit_converges_and_enforces_identifiability() {
+        let matches = sample_matches();
+        let res = fit_dixon_coles(&matches, FitConfig::default()).unwrap();
+        assert!(
+            res.converged,
+            "iter={} rho={} ll={}",
+            res.iterations, res.params.rho, res.log_likelihood
+        );
+        let mean_att = res.params.attack.iter().sum::<f64>() / res.params.attack.len() as f64;
+        assert!(mean_att.abs() < 1e-12);
+        assert!(res.params.rho.abs() < MAX_RHO_ABS);
+        assert!(res.params.attack[0] > res.params.attack[3]);
+    }
+
+    #[test]
+    fn predict_handles_unseen_team_and_zero_goal_history() {
+        let zeros = vec![
+            Match {
+                home: TeamId(0),
+                away: TeamId(1),
+                home_goals: 0,
+                away_goals: 0,
+                days_ago: 0.0,
+            },
+            Match {
+                home: TeamId(1),
+                away: TeamId(0),
+                home_goals: 0,
+                away_goals: 0,
+                days_ago: 7.0,
+            },
+        ];
+        let res = fit_dixon_coles(
+            &zeros,
+            FitConfig {
+                l2_reg: 1e-2,
+                ..FitConfig::default()
+            },
+        )
+        .unwrap();
+        let p = predict_1x2(
+            &res.params,
+            Fixture {
+                home: TeamId(99),
+                away: TeamId(100),
+            },
+            DEFAULT_MAX_GOALS,
+        )
+        .unwrap();
+        assert!(p.validate(1e-9).is_ok());
+        assert!(p.draw > p.home);
+    }
 }
