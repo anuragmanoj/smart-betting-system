@@ -77,7 +77,7 @@ def join(
 ) -> tuple[list[dict[str, Any]], int]:
     """Combine priced rows with a results source that covers the same games.
 
-    A game is the same one when both teams have the same scores on the same date. The
+    A game is the same one when both teams of a league have the same scores on the same date. The
     only meeting of a date also counts when just the scores differ. With by="winner"
     the winner stands in for the scores, and the dates may be a day apart, because
     cricket sources use different time zones. The outcome only identifies the game: the facts copied onto the priced row (start time, stage,
@@ -87,10 +87,12 @@ def join(
     Returns the combined rows and how many priced rows found their partner.
     """
 
-    def key(game: dict[str, Any]) -> frozenset[tuple[str, Any]]:
+    def key(game: dict[str, Any]) -> tuple[str, frozenset[tuple[str, Any]]]:
         if by == "score":
-            return frozenset({(game["home"], game["home_score"]), (game["away"], game["away_score"])})
-        return frozenset({(game["home"], game["result"] == "home"), (game["away"], game["result"] == "away")})
+            sides = {(game["home"], game["home_score"]), (game["away"], game["away_score"])}
+        else:
+            sides = {(game["home"], game["result"] == "home"), (game["away"], game["result"] == "away")}
+        return game["league"], frozenset(sides)
 
     def day(game: dict[str, Any]) -> int:
         return dt.date.fromisoformat(game["local_date"]).toordinal()
@@ -106,8 +108,8 @@ def join(
     def winner(game: dict[str, Any]) -> str | None:
         return game[game["result"]] if game["result"] in ("home", "away") else None
 
-    def meeting(game: dict[str, Any]) -> tuple[str, frozenset[str]]:
-        return game["local_date"], frozenset((game["home"], game["away"]))
+    def meeting(game: dict[str, Any]) -> tuple[str, str, frozenset[str]]:
+        return game["league"], game["local_date"], frozenset((game["home"], game["away"]))
 
     partners: dict[str, dict[str, Any]] = {}
     for apart in (0,) if by == "score" else (0, 1):

@@ -1,6 +1,7 @@
 """Shared game schema, sport normalization, tennis de-biasing, and validation."""
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import hashlib
 import math
@@ -360,34 +361,29 @@ def validate_game(game: dict[str, Any]) -> None:
 
 
 def drop_repeats(games: list[dict[str, Any]], events: dict[str, str] | None = None) -> list[dict[str, Any]]:
-    """Keep one row when a source lists a meeting twice. Only for sports where the
-    same two sides cannot meet twice in a day.
+    """Keep one row per meeting. Only for sports where the same two sides cannot meet
+    twice in a day.
 
-    On one day, a finished row wins, then one with a start time, then the lowest event
-    id. `events` names the tournament of each event id. A match moved to the next day
-    can stay listed on its old date, which would give the result away a day early. So
-    of two meetings on following days at one tournament, only the later row counts.
-    The score plays no part, or the outcome would decide which games count.
+    All rows of two sides on one date are one meeting. Its finished row wins, then one
+    with a start time, then the lowest event id. `events` names the tournament of each
+    event id. A match moved to the next day can stay listed on its old date, which would
+    give the result away a day early. So a meeting does not count if the two sides also
+    meet at the same tournament on the next day. The score plays no part, or the outcome
+    would decide which games count.
     """
+    meetings: dict[tuple[int, frozenset[str]], list[dict[str, Any]]] = collections.defaultdict(list)
+    for game in sorted(games, key=lambda g: (g["result"] is None, g.get("time_known") is False, g["event_id"])):
+        day = dt.date.fromisoformat(game["local_date"]).toordinal()
+        meetings[day, frozenset((game["home"], game["away"]))].append(game)
 
-    def day(game: dict[str, Any]) -> int:
-        return dt.date.fromisoformat(game["local_date"]).toordinal()
+    def tournaments(day: int, sides: frozenset[str]) -> set[str]:
+        return {events[g["event_id"]] for g in meetings.get((day, sides), ())} if events else set()
 
-    def order(game: dict[str, Any]) -> tuple[int, bool, bool, str]:
-        return -day(game), game["result"] is None, game.get("time_known") is False, game["event_id"]
-
-    kept: list[dict[str, Any]] = []
-    following: dict[frozenset[str], dict[str, Any]] = {}
-    for game in sorted(games, key=order):
-        pair = frozenset((game["home"], game["away"]))
-        after = following.get(pair)
-        following[pair] = game
-        if after:
-            gap = day(after) - day(game)
-            if gap == 0 or gap == 1 and events and events[after["event_id"]] == events[game["event_id"]]:
-                continue
-        kept.append(game)
-    return kept
+    return [
+        rows[0]
+        for (day, sides), rows in meetings.items()
+        if not tournaments(day, sides) & tournaments(day + 1, sides)
+    ]
 
 
 def sort_and_validate_games(games: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -231,7 +231,8 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
         day, clock = row["date"][:10], row["date"][11:]
         time_known = clock not in ("", "00:00:00")
         # Exactly one of the two players must be the winner.
-        winner = [row["vainqueur_id"] == row[f"joueur{n}_id"] != "" for n in (1, 2)]
+        winner_id = row["vainqueur_id"].strip()
+        winner = [winner_id == row[f"joueur{n}_id"].strip() != "" for n in (1, 2)]
         first_won = winner[0]
         # The score is written from the winner's side.
         sets = [(int(a), int(b)) for a, b in _SET.findall(row["score"])]

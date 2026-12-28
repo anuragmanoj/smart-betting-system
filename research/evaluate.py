@@ -98,7 +98,7 @@ def trusted(p: dict[str, Any]) -> bool:
     def log_odds(chance: float) -> float:
         return math.log(max(chance, 1e-12) / max(1 - chance, 1e-12))
 
-    return all(abs(log_odds(p["model"][o]) - log_odds(q)) < SUSPECT for o, q in p["market"].items() if q)
+    return all(abs(log_odds(p["model"][o]) - log_odds(q)) <= SUSPECT for o, q in p["market"].items() if q)
 
 
 def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:

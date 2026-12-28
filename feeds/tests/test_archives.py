@@ -158,8 +158,9 @@ class TennisArchiveTests(unittest.TestCase):
             self.assertIsNone(game["result"], winner)
             self.assertNotIn("home_games", game)
             self.assertIsNotNone(game["odds_home"])
-        blank = "9;2024-02-01 14:00:00;Cup;5;Main tour;atp;dur;Ana A;;Bea B;2;1.5;2.7;1.4;3.1;;6-4 6-4"
-        self.assertIsNone(parse_valuebetennis([self.HEADER, blank])[0]["result"])
+        for blank in ("", " "):
+            row = f"9;2024-02-01 14:00:00;Cup;5;Main tour;atp;dur;Ana A;{blank};Bea B;2;1.5;2.7;1.4;3.1;{blank};6-4 6-4"
+            self.assertIsNone(parse_valuebetennis([self.HEADER, row])[0]["result"])
 
     def test_a_row_without_two_players_is_skipped(self) -> None:
         row = "9;2024-02-01 14:00:00;Cup;5;Main tour;atp;dur;Unknown Player;1;Unknown Player;1;;;;;;"
@@ -184,6 +185,9 @@ class TennisArchiveTests(unittest.TestCase):
             # Another tournament, or two days later: they met again.
             self.assertEqual(self._kept((1, noon, 5, "6-4 6-4"), (2, noon, 6, score)), ["0", "1"], score)
             self.assertEqual(self._kept((1, noon, 5, "6-4 6-4"), (3, noon, 5, score)), ["0", "1"], score)
+            # Listed under two tournaments on its new day: still the same match.
+            self.assertEqual(self._kept((1, noon, 5, "6-4 6-4"), (2, noon, 5, "6-4 6-4"), (2, noon, 6, score)), ["1"])
+            self.assertEqual(self._kept((1, noon, 6, "6-4 6-4"), (2, noon, 5, "6-4 6-4"), (2, noon, 6, score)), ["1"])
 
     def test_suspect_closing_prices_are_dropped_unless_asked_for(self) -> None:
         for change in ({"clock": "00:00:00"}, {"closing": "1.02;32.0"}):
@@ -208,6 +212,7 @@ class CricketTests(unittest.TestCase):
         self.assertEqual(matched, 1)
         self.assertEqual((row["home"], row["odds_home"], row["home_score"]), ("Greens", 1.5, 124))
         self.assertEqual((row["venue"], row["neutral"]), ("Oval", False))
+        self.assertEqual(join(priced, [result | {"league": "BBL"}], by="winner")[1], 0)
 
 
 if __name__ == "__main__":
