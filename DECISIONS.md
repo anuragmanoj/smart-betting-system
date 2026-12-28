@@ -55,3 +55,33 @@
 - **Summary:** Use one margin-based rating model across the seven sports for evaluation. Keep Elo as the default for existing reports. Fit the blend and a market-only recalibration separately for each sport using earlier results available by midnight UTC, in prediction order. With a result delay, reserve virtual stakes until settlement and size new bets from the free balance. Keep the settings search outside the shipped binary and reserve the check years for comparison.
 - **Rationale:** Fixed Elo updates treat a new starter and a well-observed team alike. Tracking uncertainty lets a result move the less certain strengths more, including after long breaks. A blend can improve on quoted probabilities simply by adjusting market confidence. Comparing paired log losses against a market recalibrated on the same history isolates the extra information from the ratings. Whole-day resampling keeps related results together. Fair prices provide a benchmark only. All stakes remain virtual.
 - **Alternatives considered:** Keep separate Elo rules for each sport (no uncertainty per strength), compare only against the raw market (confounds calibration with model contribution), or fit weights on the full history (leaks future outcomes).
+
+## ADR-009: Past prices and recent play teach the ratings
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Once a game is over, its closing price joins its result as a second look at the same margin. Both are weighed by how sure they are and move the ratings once. In tennis, a player who has played recently gets a small edge that fades. A game's own price never reaches its own rating forecast.
+  - **Search:** `examples/tune.rs` picks the numbers on the tuning years and scores priced games where a sport has them. A part joins only if it beats the Bayesian information criterion. The result is `src/backtest/tuned.json`, with separate sets for the Challenger and ITF tours.
+  - **Blend:** Each weight is pulled towards "trust the market" with a prior spread of 0.05, so a small sample cannot move it far.
+- **Rationale:** On the last tuning years, held back from the search, past prices clearly cut the log loss in baseball, soccer and tennis. The gain was less certain in basketball and hockey, and American football did not change. More than 50 other ideas were tried on single sports (rest, travel, home edges, playoffs, a goals model and more). Two passed every check: recent play in tennis, and a compressed score margin in tennis. The search already offers the second one and gave it no weight.
+- **Alternatives considered:** Applying price and result one after the other (counts the result too much, because the ratings do not store how two players' errors move together), choosing settings by the score of the blend (the search then inflates the model to escape the pull), or a weaker pull (no better on any sport, and more false bets in American football).
+
+## ADR-010: Margin-free prices score forecasts and never fund bets
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Mark prices without a bookmaker's margin with `odds_kind: "fair"`. The engine scores the market with them and refuses to stake on them.
+- **Rationale:** Free long price histories for basketball, hockey and baseball exist only in this form. Nobody offers such prices, so a simulated profit on them would be fiction.
+- **Alternatives considered:** Adding an assumed margin (the return would then depend on the assumption), or leaving three sports without a market comparison.
+
+## ADR-011: Hidden test fixed before it is run
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Every sport has a fixed first test day (`SCORE_FROM` in `research/datasets.py`). Model, settings and betting rules come from earlier games only, are committed, and are then scored once by `research/evaluate.py`. There are nine tests: six sports, and tennis split into main tour, Challenger and ITF.
+  - **Question 1, forecast:** Is the log loss of the blend (ratings plus market) below that of the market? Asked for each test at the latest price, and for the three tennis tests at the opening price as well: at most 12 comparisons.
+  - **Question 2, own information:** The same against a market that was only recalibrated. This separates what the ratings know from a general bias in the prices.
+  - **Question 3, money:** What do flat one-unit virtual bets on all tennis at opening prices return, at an expected gain of 1% or more? Only an interval above zero supports the claim that this could make money.
+  - **Statistics:** 95% intervals resample whole UTC days. Holm's method corrects the p-values of questions 1 and 2, each across its own comparisons.
+  - **Timing:** A result may be used five hours after its game began, or 36 hours after for opening prices, because those quotes carry no time stamp. Runs at 5 and 84 hours show how much this matters. When only the date is known, results stay hidden until the next UTC day.
+  - **Also reported, never as proof:** the new ratings against the first Elo model, results by year, bets at other prices, the virtual bank, and the opening price against the closing price.
+- **Known limits:** The first backtest already showed totals for 2023-2025, and the quality of the prices was checked on whole files, test years included. No new model was scored on a test game before the run. The 1% threshold was the best of four on the 2022-2023 tennis bets, so their return there flatters it. A quote may have been posted before a result the model used. Bookmakers accept only small stakes on lower tennis events, so a return there would not grow with the bank. Cricket ignores the exchange's commission. Betting soccer at the best of many prices repeats a published idea on largely the same data (Kaunitz, Zhong and Kreiner, arXiv:1710.02824), so it is a replication and not new evidence.
+- **Rationale:** Choosing a model on the games that score it makes luck look like skill. Questions announced in advance, one run and a correction for several tries keep the answer honest, including when the answer is that the market wins.
+- **Alternatives considered:** Cross-validation over all seasons (leaks later knowledge into earlier forecasts), or one pooled return as the only measure (far noisier than log loss, so a real edge or loss could stay invisible).
