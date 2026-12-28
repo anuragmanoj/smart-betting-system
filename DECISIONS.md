@@ -34,3 +34,10 @@
 - **Summary:** Preserve exact unsigned integer JSON tokens via `JsonValue::UInt(u64)` (rejecting `>= 2^53` float tokens in `as_u64()`), enforce `MAX_JSON_DEPTH` on both parse and serialize paths, validate all four low-score `tau` factors strictly above `MIN_TAU` during MLE line search while retaining `MIN_TAU` clamping on public `tau_correction`, and guard all bankroll simulator output metrics with `is_finite()`.
 - **Rationale:** Closes subtle boundary rounding, stack-recursion, and MLE-bias edge cases surfaced during code review without introducing external dependencies.
 - **Alternatives considered:** Relying solely on `f64` tokens in JSON or clamping negative `tau` silently inside MLE (rejected because `u64::MAX` rounds upward in `f64` and silent clamping biases likelihood gradients).
+
+## ADR-006: v0.2 Adversarial Bounds & Strict Resource Caps
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Enforce explicit upper bounds across all untrusted inputs (`MAX_GOALS = 30` eagerly in `predict_fixtures` and CLI `run_predict`, `MAX_FIT_ITER = 10_000`, `MAX_TEAMS = 1024` in `DixonColesParams::validate()`, `MAX_JSON_BYTES = 32 MiB` in `parse_json`, `MAX_DECODE_ITEMS = 100_000` in array decoders, `MAX_JSON_DEPTH = 64` on empty containers, and exact zero-stake enforcement when `bankroll == 0.0`).
+- **Rationale:** Prevents CPU/memory DoS on malformed or hostile JSON inputs (including empty fixture lists with oversized `max_goals` and deeply nested empty arrays) and closes floating-point tolerance bypasses at zero bankroll.
+- **Alternatives considered:** Deferring validation until inner loops (rejected because empty batches bypassed parameter and grid-size checks).
