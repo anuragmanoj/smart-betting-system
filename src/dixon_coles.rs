@@ -1,5 +1,6 @@
 //! Time-decayed Dixon-Coles (1997) bivariate Poisson MLE and 1X2 prediction engine.
 
+pub use crate::domain::MAX_TEAMS;
 use crate::domain::{DixonColesParams, DomainError, Fixture, Match, OutcomeProbs, MAX_RHO_ABS};
 
 /// Minimum allowed value for the low-score dependence factor `tau`.
@@ -8,8 +9,11 @@ pub const MIN_TAU: f64 = 1e-12;
 /// Default maximum goal count per team for 1X2 grid integration (`0..=10`).
 pub const DEFAULT_MAX_GOALS: usize = 10;
 
-/// Safe upper bound on indexed team count to prevent accidental OOM.
-pub const MAX_TEAMS: usize = 1024;
+/// Safe upper bound on `max_goals` per team for 1X2 grid integration (`1..=30`).
+pub const MAX_GOALS: usize = 30;
+
+/// Safe upper bound on L-BFGS iterations to prevent unbounded CPU usage.
+pub const MAX_FIT_ITER: usize = 10_000;
 
 /// Strictly interior bound for `rho` inside `(-0.99, 0.99)`.
 const RHO_FIT_BOUND: f64 = MAX_RHO_ABS - 1e-6;
@@ -53,8 +57,10 @@ impl FitConfig {
                 "l2_reg must be finite and >= 0.0",
             ));
         }
-        if self.max_iter == 0 {
-            return Err(DomainError::InvalidParams("max_iter must be >= 1"));
+        if self.max_iter == 0 || self.max_iter > MAX_FIT_ITER {
+            return Err(DomainError::InvalidParams(
+                "max_iter must be in 1..=MAX_FIT_ITER",
+            ));
         }
         if !self.tol.is_finite() || self.tol <= 0.0 {
             return Err(DomainError::InvalidParams("tol must be finite and > 0.0"));
@@ -504,7 +510,7 @@ pub fn predict_score_matrix(
     fixture: Fixture,
     max_goals: usize,
 ) -> Result<Vec<Vec<f64>>, DomainError> {
-    if max_goals == 0 || max_goals > 30 {
+    if max_goals == 0 || max_goals > MAX_GOALS {
         return Err(DomainError::InvalidParams("max_goals must be in 1..=30"));
     }
     let (lam, mu) = expected_goals(params, fixture)?;
@@ -588,6 +594,10 @@ pub fn predict_fixtures(
     fixtures: &[Fixture],
     max_goals: usize,
 ) -> Result<Vec<OutcomeProbs>, DomainError> {
+    params.validate()?;
+    if max_goals == 0 || max_goals > MAX_GOALS {
+        return Err(DomainError::InvalidParams("max_goals must be in 1..=30"));
+    }
     let mut out = Vec::with_capacity(fixtures.len());
     for &fixture in fixtures {
         out.push(predict_1x2(params, fixture, max_goals)?);

@@ -13,6 +13,12 @@ use crate::kelly::{DevigMethod, SimEvent, SimSummary};
 /// Maximum permitted nesting depth for JSON arrays and objects.
 pub const MAX_JSON_DEPTH: usize = 64;
 
+/// Maximum permitted raw JSON payload size in bytes (32 MiB).
+pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum permitted item count for decoded match, fixture, and simulation event arrays.
+pub const MAX_DECODE_ITEMS: usize = 100_000;
+
 /// Dynamic JSON value representation.
 #[derive(Debug, Clone, PartialEq)]
 pub enum JsonValue {
@@ -162,8 +168,13 @@ fn write_escaped_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Parse a JSON document enforcing `MAX_JSON_DEPTH` and finite numeric values.
+/// Parse a JSON document enforcing `MAX_JSON_BYTES`, `MAX_JSON_DEPTH`, and finite numeric values.
 pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
+    if input.len() > MAX_JSON_BYTES {
+        return Err(JsonError(format!(
+            "JSON input exceeds safety limit of {MAX_JSON_BYTES} bytes"
+        )));
+    }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
@@ -336,6 +347,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
         self.expect(b'[')?;
         let mut items = Vec::new();
         self.skip_ws();
@@ -365,6 +379,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
         self.expect(b'{')?;
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -484,6 +501,11 @@ fn to_u8(val: &JsonValue, field: &str) -> Result<u8, JsonError> {
 /// Decode a list of completed matches from a JSON array.
 pub fn decode_matches(val: &JsonValue) -> Result<Vec<Match>, JsonError> {
     let arr = val.as_array()?;
+    if arr.len() > MAX_DECODE_ITEMS {
+        return Err(JsonError(format!(
+            "matches array exceeds safety limit of {MAX_DECODE_ITEMS} items"
+        )));
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item.as_object()?;
@@ -589,7 +611,7 @@ pub fn encode_fit_result(res: &FitResult, elapsed_ms: f64) -> JsonValue {
     );
     map.insert(
         "iterations".to_owned(),
-        JsonValue::Number(res.iterations as f64),
+        JsonValue::UInt(res.iterations as u64),
     );
     map.insert("converged".to_owned(), JsonValue::Bool(res.converged));
     map.insert("elapsed_ms".to_owned(), JsonValue::Number(elapsed_ms));
@@ -599,6 +621,11 @@ pub fn encode_fit_result(res: &FitResult, elapsed_ms: f64) -> JsonValue {
 /// Decode fixture list from a JSON array.
 pub fn decode_fixtures(val: &JsonValue) -> Result<Vec<Fixture>, JsonError> {
     let arr = val.as_array()?;
+    if arr.len() > MAX_DECODE_ITEMS {
+        return Err(JsonError(format!(
+            "fixtures array exceeds safety limit of {MAX_DECODE_ITEMS} items"
+        )));
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item.as_object()?;
@@ -639,6 +666,11 @@ pub fn decode_sim_config(val: &JsonValue) -> Result<SimConfig, JsonError> {
 /// Decode simulation events from a JSON array.
 pub fn decode_sim_events(val: &JsonValue) -> Result<Vec<SimEvent>, JsonError> {
     let arr = val.as_array()?;
+    if arr.len() > MAX_DECODE_ITEMS {
+        return Err(JsonError(format!(
+            "events array exceeds safety limit of {MAX_DECODE_ITEMS} items"
+        )));
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item.as_object()?;
@@ -700,7 +732,7 @@ pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
     );
     map.insert(
         "bets_placed".to_owned(),
-        JsonValue::Number(summary.bets_placed as f64),
+        JsonValue::UInt(summary.bets_placed as u64),
     );
     map.insert(
         "brier_score".to_owned(),
@@ -714,7 +746,7 @@ pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
         .iter()
         .map(|s| {
             let mut sm = BTreeMap::new();
-            sm.insert("index".to_owned(), JsonValue::Number(s.index as f64));
+            sm.insert("index".to_owned(), JsonValue::UInt(s.index as u64));
             sm.insert("fair_probs".to_owned(), encode_probs(&s.fair_probs));
             sm.insert(
                 "stake_fracs".to_owned(),
