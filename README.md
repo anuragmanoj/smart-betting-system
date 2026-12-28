@@ -169,7 +169,7 @@ The market forecast better than the model in every sport, so this Elo baseline h
 
 ### Hidden test
 
-Model, settings and betting rules were frozen in revision `ce37abb`. They were then scored once, on seasons no new model had seen ([ADR-013](DECISIONS.md)). Lower log loss is better. The last column shows what the ratings add to the market price, in thousandths of log loss with a 95% interval. Below zero helps, and bold still holds after correcting for 12 comparisons.
+Model, settings and betting rules were frozen in revision `ce37abb`. They were then scored once, on seasons no new model had seen. [ADR-013](DECISIONS.md) holds the rules, [hidden_test.json](research/results/hidden_test.json) all numbers. Lower log loss is better. The last column shows what the ratings add to the market price, in thousandths of log loss with a 95% interval. Below zero helps, and bold still holds after correcting for 12 comparisons.
 
 | Test | Price | Seasons | Priced games | Log loss: ratings | Log loss: market | Added by the ratings |
 | --- | --- | --- | ---: | ---: | ---: | --- |
