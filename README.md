@@ -6,7 +6,7 @@ Zero-dependency Rust 2021 (`#![forbid(unsafe_code)]`, empty `[dependencies]`) im
 - **Dixon-Coles (1997)** time-decayed bivariate Poisson MLE with analytical gradients, projected L-BFGS optimization, `sum(attack) = 0` identifiability, infeasible low-score `tau` rejection, and `0..=10` 1X2 probability inference with unseen-team league-mean fallback.
 - **Multiplicative & Shin devigging** (rationalized bisection solver for insider-trading proportion `z`, graceful fallback on zero/negative overround).
 - **Fractional Kelly criterion** with hard runtime guards (`0 < kelly_fraction <= 1.0`, `0 < max_stake_pct <= 0.25`, `0 <= stake <= bankroll * max_stake_pct`, combined multi-selection cap, finite-value checks).
-- **Seven-sport walk-forward backtests** with online Elo, grouped virtual settlement, matched market scores and seeded ROI intervals.
+- **Seven-sport walk-forward backtests** with online Elo or [ratings that know their own uncertainty](#ratings-that-know-their-own-uncertainty), a blend with the market price, virtual settlement, matched market scores and seeded intervals.
 - **Local stdin/stdout JSON CLI** (`fit`, `predict`, `simulate`, `backtest`) using a custom bounded-depth JSON codec (`MAX_JSON_DEPTH = 64`, exact `u64` tokens, strict UTF-16/hex escape validation) plus a thin stdlib Python subprocess wrapper.
 
 ## Layout
@@ -19,8 +19,12 @@ src/
   kelly.rs          # Multiplicative/Shin devigging, fractional Kelly, bankroll simulator
   json_io.rs        # Bounded-depth zero-dependency JSON codec and typed schema helpers
   backtest.rs       # Walk-forward scheduling and virtual selection
-  backtest/         # Sport ratings, shared game format, scoring and settlement
+  backtest/         # Rating models, market blend, shared game format, scoring and settlement
   main.rs           # Stdin/stdout CLI for all four commands
+examples/
+  tune.rs           # Searches the settings in src/backtest/tuned.json
+feeds/              # Optional downloader for results, prices and headlines
+research/           # Data sets, plain Python reference model and the hidden test
 python/
   smart_betting_adapter.py  # Thin stdlib subprocess wrapper
 tests/
@@ -51,7 +55,7 @@ Subcommands accept JSON on `stdin` and write JSON to `stdout`:
 
 ## Walk-forward backtest
 
-Pass a games file directly on stdin (32 MiB maximum). This synthetic example has one priced result and one unpriced result.
+Pass a games file directly on stdin (512 MiB maximum). This synthetic example has one priced result and one unpriced result.
 
 ```sh
 cargo run --quiet --release -- backtest <<'JSON'
@@ -76,7 +80,7 @@ cargo run --quiet --release -- backtest <<'JSON'
 JSON
 ```
 
-The example shows all defaults. It yields two predictions, one matched market and one lost virtual stake of 50. Set `include_predictions` to true to audit the chronological `predictions` array by `source`, `event_id` and `probs` (home, draw, away).
+The example shows the basic options with their defaults. It yields two predictions, one matched market and one lost virtual stake of 50. Set `include_predictions` to true to audit the chronological `predictions` array by `source`, `event_id` and `probs` (home, draw, away).
 
 ### Data and timing
 
@@ -111,13 +115,44 @@ Each entry of `by_sport` runs with its own starting bankroll. `overall` replays 
 - `games` counts input rows. `predicted` counts non-null results after warm-up. Soccer draws are scored and settled as a third outcome. Two-way ties (`void_draws`) update Elo and return any reserved stake, with no binary score, bet count or turnover.
 - `model` scores every eligible forecast, including unpriced games. **Compare `model_with_odds` against `market`** on exactly the same complete markets, including games with no bet. Soccer requires all three prices. Other sports require home and away with no draw price. Market probabilities are normalized reciprocal odds.
 - Each score block gives its own `games`, mean `log_loss` (natural log, probability floor `1e-12`) and mean `brier_score` (sum of squared errors over outcomes per game). Lower is better.
-- Select at most one outcome per complete market, the highest positive `probability × decimal_odds − 1` meeting `min_edge` (0.02 means 2% expected net return per unit). Fractional Kelly sizes each stake against the group's opening balance. The per-game cap cannot exceed 25%. If requests exceed the balance, shrink all proportionally. Settle once per group.
+- Select at most one outcome per complete market: the highest positive `probability × decimal_odds − 1`, if it lies between `min_edge` (0.02 means 2% expected net return per unit) and `max_edge`. Fractional Kelly sizes each stake against the balance that is free at that moment. The per-game cap cannot exceed 25%. If requests exceed the balance, shrink all proportionally. A stake stays reserved until its result is known.
 - `bets`, `staked` and `profit` count settled virtual exposure. `roi` is profit divided by stakes. `max_drawdown` is the largest fractional fall from a prior balance peak, including the initial balance. Empty counts are zero and unavailable measurements are null.
 - `roi_ci95` is the 2.5th and 97.5th percentile interval from 2,000 seeded resamples of whole betting groups with replacement. Each resample divides summed profit by summed stake. Fewer than two betting groups give null. This describes realized stakes under independent groups. It does not refit ratings, replay compounding or account for serial dependence and parameter selection. Keep a separate holdout for evaluation.
 
+### Ratings that know their own uncertainty
+
+`"model": "ratings"` replaces Elo with one model for all sports. Each team, starting quarterback or pitcher, and player on a surface has a strength **and** a measure of how sure we are of it. A result moves the uncertain ones most. Once a game is over, its closing price also teaches the ratings. A game's own price never reaches its own rating forecast.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `model` | `"elo"` | `"ratings"` switches to the model above, with the settings in `src/backtest/tuned.json` |
+| `ratings` | tuned | Change single settings: `{"tennis": {"noise": 0.6}}` |
+| `score_from` | first game | First UTC date that counts. Earlier games only teach. |
+| `levels` | all | Levels that count, such as `["itf"]`. All others still teach. |
+| `result_lag_hours` | 0 | Hours after the start before a result may be used |
+| `report_blend` | false | Also score a blend of model and market |
+| `bet_with` | `"model"` | `"blend"`, or `"market"` for the recalibrated market alone |
+| `bet_at` | `"close"` | `"open"` uses `open_home`/`open_draw`/`open_away`, `"best"` uses `best_*` |
+| `max_edge` | none | Skip offers that look too good to be true. They are often mistakes in the data. |
+
+The report then adds:
+
+- `recalibrated`: the market's own forecast, stretched or shrunk to fit earlier games. `blend` adds the ratings to it. Both are refitted on fixed dates, 30 days apart, from results known by then.
+- `comparisons`: mean log loss of one forecast minus the other, with a 95% interval from whole UTC days. **`blend_vs_recalibrated` below zero is what the ratings add.** `blend_vs_market` also counts the correction of a general bias in the prices.
+- `flat`: the same bets with one unit each, so a few large stakes cannot decide the result. `days` counts the different days behind the interval.
+- `closing_value`: with `bet_at: "open"`, the bet's price against the margin-free closing price.
+
+`odds_kind: "fair"` marks prices without a bookmaker's margin. They score the market and never fund a bet.
+
+Development tools, not part of the engine:
+
+- `cargo run --release --example tune -- <sport> <games.json> <out.json> [level,level] [--all]` searches the settings.
+- `python3 research/parity.py <games.json>` compares the engine with a plain Python version of the same model.
+- `python3 research/evaluate.py --data DIR --out FILE --rehearse` runs the test described in [ADR-012](DECISIONS.md) on the tuning years.
+
 ## Real-Data Backtest
 
-The optional [`feeds`](feeds/README.md) package downloads results and odds in the format the `backtest` command reads. It is separate from the engine, which stays offline.
+The optional [`feeds`](feeds/README.md) package downloads results and odds in the format the `backtest` command reads. It is separate from the engine, which stays offline. It also fetches news headlines, which no model uses yet. The only news the ratings see is who starts as quarterback or pitcher.
 
 First run, with settings chosen before looking at results (quarter Kelly, 2% stake cap, 3% minimum edge, 100-game warm-up per league):
 
@@ -130,7 +165,38 @@ First run, with settings chosen before looking at results (quarter Kelly, 2% sta
 | Soccer | 6,665 | -14.4% | -27.2% to -2.6% | 1.029 | 0.982 |
 | Tennis | 3,965 | -7.9% | -14.6% to -1.1% | 0.658 | 0.595 |
 
-The market forecast better than the model in every sport, so this Elo baseline has no demonstrated edge. Cricket has results but no free odds. Odds cover one season, except American football with three.
+The market forecast better than the model in every sport, so this Elo baseline has no demonstrated edge. Cricket had results but no free odds. Odds covered one season, except American football with three.
+
+### Hidden test
+
+Model, settings and betting rules were frozen in revision `ce37abb`. They were then scored once, on seasons no new model had seen ([ADR-012](DECISIONS.md)). Lower log loss is better. The last column shows what the ratings add to the market price, in thousandths of log loss with a 95% interval. Below zero helps, and bold still holds after correcting for 12 comparisons.
+
+| Test | Price | Seasons | Priced games | Log loss: ratings | Log loss: market | Added by the ratings |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| NFL | closing | 2016-2026 | 2,984 | 0.623 | 0.609 | +0.03 (-0.11 to +0.18) |
+| NBA | closing | 2011-2026 | 11,810 | 0.602 | 0.588 | +0.02 (-0.10 to +0.15) |
+| NHL | closing | 2011-2016 | 5,633 | 0.675 | 0.672 | +0.01 (-0.01 to +0.03) |
+| MLB | closing | 2012-2016 | 12,136 | 0.679 | 0.676 | +0.02 (-0.02 to +0.06) |
+| Soccer | closing | 2011-2015 | 32,678 | 1.016 | 1.009 | +0.02 (0.00 to +0.03) |
+| Cricket | closing | 2020-2026 | 638 | 0.680 | 0.670 | -0.04 (-0.20 to +0.12) |
+| Tennis main tour | closing | 2024-2026 | 19,882 | 0.595 | 0.590 | -0.07 (-0.19 to +0.06) |
+| Tennis main tour | opening | 2024-2026 | 20,835 | 0.595 | 0.592 | **-0.51 (-0.76 to -0.26)** |
+| Tennis Challenger | closing | 2024-2026 | 52,748 | 0.596 | 0.591 | -0.11 (-0.23 to +0.02) |
+| Tennis Challenger | opening | 2024-2026 | 54,912 | 0.597 | 0.593 | **-0.45 (-0.69 to -0.23)** |
+| Tennis ITF | closing | 2024-2026 | 41,446 | 0.567 | 0.559 | -0.25 (-0.50 to -0.02) |
+| Tennis ITF | opening | 2024-2026 | 44,237 | 0.566 | 0.558 | **-0.58 (-0.89 to -0.26)** |
+
+| Virtual bets of one unit | Bets | Return | 95% interval |
+| --- | ---: | ---: | --- |
+| Tennis at opening prices, results known after 36 hours (the main question) | 2,361 | +1.3% | -2.1% to +4.7% |
+| The same after 5 hours | 3,747 | +0.5% | -2.4% to +3.2% |
+| The same after 84 hours | 1,586 | +2.6% | -1.2% to +6.4% |
+| Soccer at the best of many prices | 17,893 | -0.4% | -2.3% to +1.6% |
+
+- **There is no evidence that this makes money.** The main interval includes zero. Measured against the fair closing price, the bets were worth +0.4% on the main tour, -1.5% on the Challenger tour and -3.8% on the ITF tour. A lasting edge usually shows a clear plus there.
+- The new ratings forecast better than Elo in all nine tests. In tennis they add a little to opening prices. No gain could be shown at closing prices or in the other six sports.
+- In the last practice year the same rules returned +9.1% on 532 bets. That is how much better a model can look on seasons it was built with.
+- Real bets would probably do worse: the archived opening prices carry no time stamp, and bookmakers accept only small stakes on lower tennis events.
 
 ## Verified Benchmark Summary
 
@@ -154,6 +220,8 @@ Fixed synthetic workload (`20` teams, `1,000` historical matches MLE fit, `500` 
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --release
+ruff check .
+python3 -m pytest -q
 python3 benchmarks/bench.py --verify
 ```
 
