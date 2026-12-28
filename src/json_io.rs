@@ -6,12 +6,25 @@ use std::fmt;
 use crate::dixon_coles::{FitConfig, FitResult};
 use crate::domain::{
     DixonColesParams, DomainError, ExecutionMode, Fixture, MarketOdds, Match, Outcome,
-    OutcomeProbs, SimConfig, TeamId,
+    OutcomeProbs, SimConfig, TeamId, MAX_TEAMS,
 };
 use crate::kelly::{DevigMethod, SimEvent, SimSummary};
 
 /// Maximum permitted nesting depth for JSON arrays and objects.
 pub const MAX_JSON_DEPTH: usize = 64;
+
+/// Maximum permitted raw JSON payload size in bytes (32 MiB).
+pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum permitted total JSON value nodes allocated during a single parse.
+pub const MAX_JSON_NODES: usize = 1_500_000;
+
+/// Payload limits for backtests only: several seasons of tennis need about 200 MB and 11 million nodes.
+pub const MAX_BACKTEST_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_BACKTEST_NODES: usize = 16_000_000;
+
+/// Maximum permitted item count for decoded match, fixture, and simulation event arrays.
+pub const MAX_DECODE_ITEMS: usize = 100_000;
 
 /// Dynamic JSON value representation.
 #[derive(Debug, Clone, PartialEq)]
@@ -168,11 +181,27 @@ fn write_escaped_string(s: &str, out: &mut String) {
     out.push('"');
 }
 
-/// Parse a JSON document enforcing `MAX_JSON_DEPTH` and finite numeric values.
+/// Parse a JSON document enforcing `MAX_JSON_BYTES`, `MAX_JSON_DEPTH`, and finite numeric values.
 pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
+    parse_json_within(input, MAX_JSON_BYTES, MAX_JSON_NODES)
+}
+
+/// Like `parse_json`, with the caller's own limits on bytes and value nodes.
+pub fn parse_json_within(
+    input: &str,
+    max_bytes: usize,
+    max_nodes: usize,
+) -> Result<JsonValue, JsonError> {
+    if input.len() > max_bytes {
+        return Err(JsonError(format!(
+            "JSON input exceeds safety limit of {max_bytes} bytes"
+        )));
+    }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        nodes: 0,
+        max_nodes,
     };
     parser.skip_ws();
     let val = parser.parse_value(0)?;
@@ -189,6 +218,8 @@ pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    nodes: usize,
+    max_nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -222,6 +253,13 @@ impl<'a> Parser<'a> {
     fn parse_value(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
         if depth > MAX_JSON_DEPTH {
             return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
+        self.nodes += 1;
+        if self.nodes > self.max_nodes {
+            return Err(JsonError(format!(
+                "JSON node count exceeds safety limit of {}",
+                self.max_nodes
+            )));
         }
         self.skip_ws();
         match self.peek() {
@@ -342,6 +380,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_array(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
         self.expect(b'[')?;
         let mut items = Vec::new();
         self.skip_ws();
@@ -371,6 +412,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
+        if depth > MAX_JSON_DEPTH {
+            return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
         self.expect(b'{')?;
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -495,6 +539,11 @@ fn to_u8(val: &JsonValue, field: &str) -> Result<u8, JsonError> {
 /// Decode a list of completed matches from a JSON array.
 pub fn decode_matches(val: &JsonValue) -> Result<Vec<Match>, JsonError> {
     let arr = val.as_array()?;
+    if arr.len() > MAX_DECODE_ITEMS {
+        return Err(JsonError(format!(
+            "matches array exceeds safety limit of {MAX_DECODE_ITEMS} items"
+        )));
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item.as_object()?;
@@ -538,13 +587,18 @@ pub fn decode_fit_config(val: Option<&JsonValue>) -> Result<FitConfig, JsonError
 /// Decode fitted Dixon-Coles parameters from a JSON object.
 pub fn decode_params(val: &JsonValue) -> Result<DixonColesParams, JsonError> {
     let obj = val.as_object()?;
-    let attack = req(obj, "attack")?
-        .as_array()?
+    let attack_arr = req(obj, "attack")?.as_array()?;
+    let defense_arr = req(obj, "defense")?.as_array()?;
+    if attack_arr.len() > MAX_TEAMS || defense_arr.len() > MAX_TEAMS {
+        return Err(JsonError(format!(
+            "team parameter vectors exceed safety cap MAX_TEAMS ({MAX_TEAMS})"
+        )));
+    }
+    let attack = attack_arr
         .iter()
         .map(JsonValue::as_f64)
         .collect::<Result<Vec<_>, _>>()?;
-    let defense = req(obj, "defense")?
-        .as_array()?
+    let defense = defense_arr
         .iter()
         .map(JsonValue::as_f64)
         .collect::<Result<Vec<_>, _>>()?;
@@ -600,7 +654,7 @@ pub fn encode_fit_result(res: &FitResult, elapsed_ms: f64) -> JsonValue {
     );
     map.insert(
         "iterations".to_owned(),
-        JsonValue::Number(res.iterations as f64),
+        JsonValue::UInt(res.iterations as u64),
     );
     map.insert("converged".to_owned(), JsonValue::Bool(res.converged));
     map.insert("elapsed_ms".to_owned(), JsonValue::Number(elapsed_ms));
@@ -610,6 +664,11 @@ pub fn encode_fit_result(res: &FitResult, elapsed_ms: f64) -> JsonValue {
 /// Decode fixture list from a JSON array.
 pub fn decode_fixtures(val: &JsonValue) -> Result<Vec<Fixture>, JsonError> {
     let arr = val.as_array()?;
+    if arr.len() > MAX_DECODE_ITEMS {
+        return Err(JsonError(format!(
+            "fixtures array exceeds safety limit of {MAX_DECODE_ITEMS} items"
+        )));
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item.as_object()?;
@@ -650,6 +709,11 @@ pub fn decode_sim_config(val: &JsonValue) -> Result<SimConfig, JsonError> {
 /// Decode simulation events from a JSON array.
 pub fn decode_sim_events(val: &JsonValue) -> Result<Vec<SimEvent>, JsonError> {
     let arr = val.as_array()?;
+    if arr.len() > MAX_DECODE_ITEMS {
+        return Err(JsonError(format!(
+            "events array exceeds safety limit of {MAX_DECODE_ITEMS} items"
+        )));
+    }
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let obj = item.as_object()?;
@@ -716,7 +780,7 @@ pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
     );
     map.insert(
         "bets_placed".to_owned(),
-        JsonValue::Number(summary.bets_placed as f64),
+        JsonValue::UInt(summary.bets_placed as u64),
     );
     map.insert(
         "brier_score".to_owned(),
@@ -730,7 +794,7 @@ pub fn encode_sim_summary(summary: &SimSummary, elapsed_ms: f64) -> JsonValue {
         .iter()
         .map(|s| {
             let mut sm = BTreeMap::new();
-            sm.insert("index".to_owned(), JsonValue::Number(s.index as f64));
+            sm.insert("index".to_owned(), JsonValue::UInt(s.index as u64));
             sm.insert("fair_probs".to_owned(), encode_probs(&s.fair_probs));
             sm.insert(
                 "stake_fracs".to_owned(),
@@ -774,6 +838,10 @@ mod tests {
         let deep = "[".repeat(MAX_JSON_DEPTH + 2) + &"]".repeat(MAX_JSON_DEPTH + 2);
         assert!(parse_json(&deep).is_err());
         assert!(parse_json("123 456").is_err());
+        // Seven bytes and four values: the array and its three numbers.
+        assert!(parse_json_within("[1,2,3]", 7, 4).is_ok());
+        assert!(parse_json_within("[1,2,3]", 6, 4).is_err());
+        assert!(parse_json_within("[1,2,3]", 7, 3).is_err());
         assert!(parse_json(r#""\uD800""#).is_err());
         assert!(parse_json("1e500").is_err());
         assert!(JsonValue::Number(f64::NAN).to_json_string().is_err());

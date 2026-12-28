@@ -4,7 +4,7 @@
 
 DIR holds `<sport>.json` as written by research/datasets.py. The engine makes every
 forecast and every virtual bet with its built-in settings. This script compares them
-the way ADR-012 fixed before the run. --rehearse scores the last tuning years
+the way ADR-013 fixed before the run. --rehearse scores the last tuning years
 instead. The settings have seen those years, so a rehearsal only finds mistakes here.
 """
 from __future__ import annotations

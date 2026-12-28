@@ -7,10 +7,13 @@ use std::io::{self, Read, Write};
 use std::process::ExitCode;
 use std::time::Instant;
 
-use smart_betting_system::dixon_coles::{fit_dixon_coles, predict_fixtures, DEFAULT_MAX_GOALS};
+use smart_betting_system::dixon_coles::{
+    fit_dixon_coles, predict_fixtures, DEFAULT_MAX_GOALS, MAX_GOALS,
+};
 use smart_betting_system::json_io::{
     decode_fit_config, decode_fixtures, decode_matches, decode_params, decode_sim_config,
-    decode_sim_events, encode_fit_result, encode_probs, encode_sim_summary, parse_json, JsonValue,
+    decode_sim_events, encode_fit_result, encode_probs, encode_sim_summary, parse_json,
+    parse_json_within, JsonValue, MAX_BACKTEST_BYTES, MAX_BACKTEST_NODES, MAX_JSON_BYTES,
 };
 
 fn read_stdin_bounded(limit_bytes: usize) -> Result<String, String> {
@@ -57,7 +60,11 @@ fn run_predict(input: &str) -> Result<String, String> {
     let max_goals = match obj.get("max_goals") {
         Some(v) => {
             let n = v.as_u64().map_err(|e| e.to_string())?;
-            usize::try_from(n).map_err(|_| "max_goals overflows usize".to_owned())?
+            let g = usize::try_from(n).map_err(|_| "max_goals overflows usize".to_owned())?;
+            if g == 0 || g > MAX_GOALS {
+                return Err(format!("max_goals must be in 1..={MAX_GOALS}, got {g}"));
+            }
+            g
         }
         None => DEFAULT_MAX_GOALS,
     };
@@ -106,14 +113,16 @@ fn run(args: &[String]) -> Result<String, String> {
     if args.len() > 2 {
         return Err("unexpected extra arguments; pass JSON payload on stdin".to_owned());
     }
-    // Multi-season tennis files exceed the smaller fitting and simulation limit.
-    let limit_mib = if cmd == "backtest" { 512 } else { 32 };
-    let input = read_stdin_bounded(limit_mib * 1024 * 1024)?;
+    let input = read_stdin_bounded(if cmd == "backtest" {
+        MAX_BACKTEST_BYTES
+    } else {
+        MAX_JSON_BYTES
+    })?;
     match cmd {
         "fit" => run_fit(&input),
         "predict" => run_predict(&input),
         "simulate" => run_simulate(&input),
-        "backtest" => parse_json(&input)
+        "backtest" => parse_json_within(&input, MAX_BACKTEST_BYTES, MAX_BACKTEST_NODES)
             .and_then(|value| smart_betting_system::backtest::run(&value))
             .and_then(|report| report.to_json_string())
             .map_err(|e| e.to_string()),

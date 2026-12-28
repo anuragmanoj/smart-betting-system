@@ -35,28 +35,35 @@
 - **Rationale:** Closes subtle boundary rounding, stack-recursion, and MLE-bias edge cases surfaced during code review without introducing external dependencies.
 - **Alternatives considered:** Relying solely on `f64` tokens in JSON or clamping negative `tau` silently inside MLE (rejected because `u64::MAX` rounds upward in `f64` and silent clamping biases likelihood gradients).
 
-## ADR-006: Grouped walk-forward evaluation for seven sports
+## ADR-006: v0.2 Adversarial Bounds & Strict Resource Caps
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Enforce explicit upper bounds across all untrusted inputs (`MAX_GOALS = 30` eagerly in `predict_fixtures` and CLI `run_predict`, `MAX_FIT_ITER = 10_000`, `MAX_TEAMS = 1024` in `DixonColesParams::validate()`, `MAX_JSON_BYTES = 32 MiB` in `parse_json`, `MAX_DECODE_ITEMS = 100_000` in array decoders, `MAX_JSON_DEPTH = 64` on empty containers, and exact zero-stake enforcement when `bankroll == 0.0`).
+- **Rationale:** Prevents CPU/memory DoS on malformed or hostile JSON inputs (including empty fixture lists with oversized `max_goals` and deeply nested empty arrays) and closes floating-point tolerance bypasses at zero bankroll.
+- **Alternatives considered:** Deferring validation until inner loops (rejected because empty batches bypassed parameter and grid-size checks).
+
+## ADR-007: Grouped walk-forward evaluation for seven sports
 - **Status:** Accepted
 - **Date:** 2026-12-27
-- **Summary:** Replay shared-format game rows locally with independent sport and league Elo histories. Use Davidson draw weights for soccer backtests and retain Dixon-Coles for soccer fitting and prediction. Freeze all predictions and stake requests at each UTC start, or across the date if any time is unknown. Settle each group once with the existing virtual-only Kelly guards. Reject duplicate JSON keys so a later field cannot silently replace a mode or limit.
+- **Summary:** Replay shared-format game rows locally with independent sport and league Elo histories. Use Davidson draw weights for soccer backtests and retain Dixon-Coles for soccer fitting and prediction. Freeze all predictions and stake requests at each UTC start, or across the date if any time is unknown. Settle each group once with the existing virtual-only Kelly guards. Reject duplicate JSON keys so a later field cannot silently replace a mode or limit. The `backtest` command alone may read 512 MiB and 16,000,000 JSON values, because several seasons of tennis need about 200 MB. The other limits of ADR-006 apply to it as well.
 - **Rationale:** Repeated full-history fits grow expensive as the history expands. Online updates require one pass after sorting and can learn from outcomes without scores. Separating all-game and price-matched accuracy prevents missing odds from biasing the model versus market comparison. Each sport has a standalone bankroll, while the overall run shares capital across sports. Paired settlement-group resampling preserves simultaneous exposure and stake weights. Earlier starts are assumed settled because finish times are unavailable.
 - **Alternatives considered:** Refit Dixon-Coles before every soccer group (repeated optimization), process ties in file order (leaks results and reuses winnings), discard all unpriced rows (loses training and accuracy data), or bootstrap individual returns (breaks same-time groups and ignores stake size).
 
-## ADR-007: Optional data feeds kept outside the engine
+## ADR-008: Optional data feeds kept outside the engine
 - **Status:** Accepted
 - **Date:** 2026-12-27
 - **Summary:** Keep downloads in a separate standard-library Python package, `feeds/`. It writes the games file that `backtest` reads, allows only listed HTTPS hosts, and never places bets.
 - **Rationale:** Real results and odds are needed to test the models, while the Rust engine keeps its zero-dependency, offline guarantee.
 - **Alternatives considered:** A network client in the Rust crate (breaks ADR-001), or committing datasets (repository size and redistribution terms).
 
-## ADR-008: Uncertainty-aware ratings and a walk-forward market baseline
+## ADR-009: Uncertainty-aware ratings and a walk-forward market baseline
 - **Status:** Accepted
 - **Date:** 2026-12-28
 - **Summary:** Use one margin-based rating model across the seven sports for evaluation. Keep Elo as the default for existing reports. Fit the blend and a market-only recalibration separately for each sport using earlier results available by midnight UTC, in prediction order. With a result delay, reserve virtual stakes until settlement and size new bets from the free balance. Keep the settings search outside the shipped binary and reserve the check years for comparison.
 - **Rationale:** Fixed Elo updates treat a new starter and a well-observed team alike. Tracking uncertainty lets a result move the less certain strengths more, including after long breaks. A blend can improve on quoted probabilities simply by adjusting market confidence. Comparing paired log losses against a market recalibrated on the same history isolates the extra information from the ratings. Whole-day resampling keeps related results together. Fair prices provide a benchmark only. All stakes remain virtual.
 - **Alternatives considered:** Keep separate Elo rules for each sport (no uncertainty per strength), compare only against the raw market (confounds calibration with model contribution), or fit weights on the full history (leaks future outcomes).
 
-## ADR-009: Past prices and recent play teach the ratings
+## ADR-010: Past prices and recent play teach the ratings
 - **Status:** Accepted
 - **Date:** 2026-12-28
 - **Summary:** Once a game is over, its closing price joins its result as a second look at the same margin. Both are weighed by how sure they are and move the ratings once. In tennis, a player who has played recently gets a small edge that fades. A game's own price never reaches its own rating forecast.
@@ -65,21 +72,21 @@
 - **Rationale:** On the last tuning years, held back from the search, past prices clearly cut the log loss in baseball, soccer and tennis. The gain was less certain in basketball and hockey, and American football did not change. More than 50 other ideas were tried on single sports (rest, travel, home edges, playoffs, a goals model and more). Two passed every check: recent play in tennis, and a compressed score margin in tennis. The search already offers the second one and gave it no weight.
 - **Alternatives considered:** Applying price and result one after the other (counts the result too much, because the ratings do not store how two players' errors move together), choosing settings by the score of the blend (the search then inflates the model to escape the pull), or a weaker pull (no better on any sport, and more false bets in American football).
 
-## ADR-010: Margin-free prices score forecasts and never fund bets
+## ADR-011: Margin-free prices score forecasts and never fund bets
 - **Status:** Accepted
 - **Date:** 2026-12-28
 - **Summary:** Mark prices without a bookmaker's margin with `odds_kind: "fair"`. The engine scores the market with them and refuses to stake on them.
 - **Rationale:** Free long price histories for basketball, hockey and baseball exist only in this form. Nobody offers such prices, so a simulated profit on them would be fiction.
 - **Alternatives considered:** Adding an assumed margin (the return would then depend on the assumption), or leaving three sports without a market comparison.
 
-## ADR-011: One rule decides when a result is known
+## ADR-012: One rule decides when a result is known
 - **Status:** Accepted
 - **Date:** 2026-12-28
 - **Summary:** Ratings, blend, virtual bank and the settings search all learn a result at the same moment: `result_lag_hours` after the game began. A game known only by its date may have begun at any time of that day, so its wait starts when the day ends. Results are learned in the order they become known. Blend weights are refitted on fixed dates, 30 days apart. A void game ties up its stake like any other, because nobody knows beforehand that it will be void. Date, teams and tournament decide which rows are the same game, never the score alone: a meeting listed twice on one day counts once, and a tennis match moved to the next day at the same tournament counts only on its new date.
 - **Rationale:** A review before the hidden test found ways for a forecast or a stake to depend on something not known yet. Date-only results, about four in ten ITF matches, came out at the next midnight even with a 36-hour delay. A tie could move the date of a refit. Dropping void games from the data changed what other games could use. Repeats were first found by their identical score, which would also delete a genuine rematch that happened to end the same way.
 - **Alternatives considered:** Freezing the whole day when one start time is unknown (a later cancellation then changes earlier forecasts), learning strictly in order of start (one unknown time holds back every later result), or refitting as soon as enough scored games are in (their outcome decides the date).
 
-## ADR-012: Hidden test fixed before it is run
+## ADR-013: Hidden test fixed before it is run
 - **Status:** Accepted
 - **Date:** 2026-12-28
 - **Summary:** Every sport has a fixed first test day (`SCORE_FROM` in `research/datasets.py`). Model, settings and betting rules come from earlier games only, are committed, and are then scored once by `research/evaluate.py`. There are nine tests: six sports, and tennis split into main tour, Challenger and ITF.
