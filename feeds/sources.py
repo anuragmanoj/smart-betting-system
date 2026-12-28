@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
 
+from . import archives
 from .http_client import (
     HttpClient,
     HttpClientError,
@@ -87,6 +88,20 @@ EXCLUDED_LEADS: tuple[ExcludedLead, ...] = (
         reason="Restricted to non-commercial and ad-hoc journalistic use and blocks unapproved scraping; replaced by MIT-licensed Neil-Paine-1 NHL dataset and CC-BY-4.0 Pinnacle dataset.",
     ),
     ExcludedLead(
+        name="flancast90/sportsbookreview-scraper",
+        sport="basketball",
+        url="https://github.com/flancast90/sportsbookreview-scraper",
+        terms_url="https://www.sportsbookreview.com/",
+        reason="The MIT licence covers the scraper, not the scraped prices, and the site's terms bar automated copying.",
+    ),
+    ExcludedLead(
+        name="minmaxxxer/atp-wta-matches-with-odds",
+        sport="tennis",
+        url="https://huggingface.co/datasets/minmaxxxer/atp-wta-matches-with-odds",
+        terms_url="https://www.flashscore.com/terms-of-use/",
+        reason="Collected from Flashscore, whose terms forbid extraction. The pinnacle source has the same uploader, so use it only as a private cross-check.",
+    ),
+    ExcludedLead(
         name="Tennismylife/TML-Database",
         sport="tennis",
         url="https://github.com/Tennismylife/TML-Database",
@@ -97,17 +112,37 @@ EXCLUDED_LEADS: tuple[ExcludedLead, ...] = (
 
 _ET_ZONE = ZoneInfo("America/New_York")
 
-_OPENFOOTBALL_LEAGUES: tuple[tuple[str, str, str], ...] = (
-    ("en.1", "English Premier League", "Europe/London"),
-    ("es.1", "Spanish La Liga", "Europe/Madrid"),
-    ("de.1", "German Bundesliga", "Europe/Berlin"),
-    ("it.1", "Italian Serie A", "Europe/Rome"),
-    ("fr.1", "French Ligue 1", "Europe/Paris"),
+# code, stable league name (as in the priced data), time zone, country, tier
+_OPENFOOTBALL_LEAGUES: tuple[tuple[str, str, str, str, int], ...] = (
+    ("en.1", "Premier League", "Europe/London", "England", 1),
+    ("en.2", "EFL Championship", "Europe/London", "England", 2),
+    ("en.3", "EFL League One", "Europe/London", "England", 3),
+    ("es.1", "LaLiga", "Europe/Madrid", "Spain", 1),
+    ("es.2", "LaLiga 2", "Europe/Madrid", "Spain", 2),
+    ("de.1", "Bundesliga", "Europe/Berlin", "Germany", 1),
+    ("de.2", "2. Bundesliga", "Europe/Berlin", "Germany", 2),
+    ("it.1", "Serie A", "Europe/Rome", "Italy", 1),
+    ("it.2", "Serie B", "Europe/Rome", "Italy", 2),
+    ("fr.1", "Ligue 1", "Europe/Paris", "France", 1),
+    ("fr.2", "Ligue 2", "Europe/Paris", "France", 2),
+    ("nl.1", "Eredivisie", "Europe/Amsterdam", "Netherlands", 1),
+    ("pt.1", "Primeira Liga (Liga Portugal)", "Europe/Lisbon", "Portugal", 1),
+    ("be.1", "Belgian Pro League (Jupiler)", "Europe/Brussels", "Belgium", 1),
+    ("at.1", "Austrian Bundesliga", "Europe/Vienna", "Austria", 1),
+    ("gr.1", "Greek Super League", "Europe/Athens", "Greece", 1),
+    ("sco.1", "Scottish Premiership", "Europe/London", "Scotland", 1),
+    ("tr.1", "Turkish Super Lig", "Europe/Istanbul", "Turkey", 1),
 )
+
+SOCCER_POOLS: dict[str, tuple[str, int]] = {
+    name: (country, tier) for _, name, _, country, tier in _OPENFOOTBALL_LEAGUES
+}
 
 _CRICSHEET_ARCHIVES: tuple[tuple[str, str], ...] = (
     ("IPL", "https://cricsheet.org/downloads/ipl_json.zip"),
     ("ODI", "https://cricsheet.org/downloads/odis_json.zip"),
+    ("BBL", "https://cricsheet.org/downloads/bbl_json.zip"),
+    ("BBL", "https://cricsheet.org/downloads/wbb_json.zip"),
 )
 
 _PINNACLE_SPORT_MAP: dict[str, str] = {
@@ -226,15 +261,14 @@ def parse_openfootball_league_json(
     *,
     season_slug: str,
     league_code: str,
-    fallback_league_name: str,
+    league_name: str,
     tz_name: str,
 ) -> list[dict[str, Any]]:
+    # The name inside the file changes between seasons, so the caller's name is used.
     doc = json.loads(payload_text)
     if not isinstance(doc, dict):
         raise UnsafeContentError("Expected JSON object in openfootball file")
-    league_name = str(doc.get("name") or fallback_league_name)
-    # Strip trailing season label like "English Premier League 2024/25" -> "English Premier League"
-    league_clean = re.sub(r"\s+\d{4}(?:[/-]\d{2,4})?$", "", league_name).strip() or fallback_league_name
+    pool, tier = SOCCER_POOLS.get(league_name, (None, None))
     matches = doc.get("matches")
     if not isinstance(matches, list):
         return []
@@ -284,7 +318,7 @@ def parse_openfootball_league_json(
         games.append(
             make_game(
                 sport="soccer",
-                league=league_clean,
+                league=league_name,
                 event_id=event_id,
                 start_utc=start_utc,
                 home=home,
@@ -295,6 +329,7 @@ def parse_openfootball_league_json(
                 result=result,
                 source="openfootball",
                 time_known=time_known,
+                context={"local_date": date_str, "pool": pool, "tier": tier},
             )
         )
     return games
@@ -306,7 +341,7 @@ def fetch_openfootball(client: HttpClient, sport: str, seasons: set[int]) -> lis
     games: list[dict[str, Any]] = []
     for yr in sorted(seasons):
         season_slug = f"{yr}-{str(yr + 1)[-2:]}"
-        for code, league_name, tz_name in _OPENFOOTBALL_LEAGUES:
+        for code, league_name, tz_name, _, _ in _OPENFOOTBALL_LEAGUES:
             url = f"https://raw.githubusercontent.com/openfootball/football.json/master/{season_slug}/{code}.json"
             try:
                 text = client.get_text(url)
@@ -319,7 +354,7 @@ def fetch_openfootball(client: HttpClient, sport: str, seasons: set[int]) -> lis
                     text,
                     season_slug=season_slug,
                     league_code=code,
-                    fallback_league_name=league_name,
+                    league_name=league_name,
                     tz_name=tz_name,
                 )
             )
@@ -413,7 +448,11 @@ def parse_neil_paine_nhl_csv(csv_text: str, seasons: set[int]) -> list[dict[str,
     games: list[dict[str, Any]] = []
     id_counts: dict[str, int] = {}
     for row in reader:
-        if (row.get("is_home") or "").strip() != "1":
+        # Each game has one row per team. At a neutral site neither row is marked as
+        # home, so the designated home side is read from the end of the game id.
+        listed_home = (row.get("game_ID") or "").strip()[9:] == (row.get("team1") or "").strip()
+        neutral = (row.get("neutral") or "").strip() == "1"
+        if (row.get("is_home") or "").strip() != "1" and not (neutral and listed_home):
             continue
         season_raw = (row.get("season") or "").strip()
         if not season_raw.isdigit() or int(season_raw) not in seasons:
@@ -435,7 +474,6 @@ def parse_neil_paine_nhl_csv(csv_text: str, seasons: set[int]) -> list[dict[str,
             home_score = None
             away_score = None
         result = compute_result_from_scores(home_score, away_score, allow_draw=True)
-        neutral = (row.get("neutral") or "").strip() == "1"
 
         games.append(
             make_game(
@@ -666,7 +704,7 @@ def parse_cricsheet_zip(
 
     max_members = 8000
     max_member_bytes = 16 * 1024 * 1024
-    max_total_bytes = 192 * 1024 * 1024
+    max_total_bytes = 1024 * 1024 * 1024
 
     games: list[dict[str, Any]] = []
     with zf:
@@ -837,6 +875,7 @@ def parse_pinnacle_csv(csv_text: str, *, sport: str, seasons: set[int]) -> list[
                 open_h, open_a = open_a, open_h
         if open_h is None or open_a is None:
             open_h = open_d = open_a = None
+        pool, tier = SOCCER_POOLS.get(league, (None, None)) if sport == "soccer" else (None, None)
 
         games.append(
             make_game(
@@ -858,6 +897,8 @@ def parse_pinnacle_csv(csv_text: str, *, sport: str, seasons: set[int]) -> list[
                 time_known=time_known,
                 context={
                     "local_date": date_str,
+                    "pool": pool,
+                    "tier": tier,
                     "open_home": open_h,
                     "open_draw": open_d,
                     "open_away": open_a,
@@ -1116,7 +1157,7 @@ ADAPTERS: dict[str, SourceAdapter] = {
         licence="CC0-1.0",
         licence_url="https://raw.githubusercontent.com/openfootball/football.json/master/LICENSE.md",
         data_url="https://github.com/openfootball/football.json",
-        description="Public-domain match results across England, Spain, Germany, Italy, and France top divisions.",
+        description="Public-domain match results from 18 European leagues, some with lower divisions.",
         fetch_fn=fetch_openfootball,
     ),
     "hoopr_nba": SourceAdapter(
@@ -1156,7 +1197,7 @@ ADAPTERS: dict[str, SourceAdapter] = {
         licence="ODC-BY-1.0",
         licence_url="https://cricsheet.org/licensing/",
         data_url="https://cricsheet.org/downloads/",
-        description="Cricsheet ball-by-ball JSON match archives for IPL and One-Day Internationals.",
+        description="Cricsheet ball-by-ball JSON match archives for one-day internationals, the IPL and the Big Bash.",
         fetch_fn=fetch_cricsheet,
     ),
     "pinnacle": SourceAdapter(
@@ -1178,6 +1219,56 @@ ADAPTERS: dict[str, SourceAdapter] = {
         data_url="https://raw.githubusercontent.com/minmaxxxer/challenger-tennis-odds/main/data/challenger_2025_sample.csv",
         description="2025 ATP Challenger singles results and closing decimal odds with outcome-invariant player ordering.",
         fetch_fn=fetch_challenger_tennis,
+    ),
+    "bigfour": SourceAdapter(
+        name="bigfour",
+        sports=("basketball", "ice_hockey", "baseball"),
+        includes_odds=True,
+        licence="CC0-1.0 repository; its notes point to personal, non-commercial terms for the prices",
+        licence_url="https://github.com/bigfour/competitiveness/blob/master/LICENSE",
+        data_url="https://github.com/bigfour/competitiveness/blob/master/data/bigfour_public.rda",
+        description="Regular seasons 2005-2016 with margin-free pre-game market probabilities.",
+        fetch_fn=archives.fetch_bigfour,
+    ),
+    "beat_the_bookie": SourceAdapter(
+        name="beat_the_bookie",
+        sports=("soccer",),
+        includes_odds=True,
+        licence="CC-BY-SA-4.0 (declared by the authors; collected from odds portals)",
+        licence_url="https://www.kaggle.com/datasets/austro/beat-the-bookie-worldwide-football-dataset",
+        data_url="https://www.kaggle.com/datasets/austro/beat-the-bookie-worldwide-football-dataset",
+        description="League matches 2005-2015 with average and best closing prices across bookmakers.",
+        fetch_fn=archives.fetch_beat_the_bookie,
+    ),
+    "valuebetennis": SourceAdapter(
+        name="valuebetennis",
+        sports=("tennis",),
+        includes_odds=True,
+        licence="CC-BY-4.0",
+        licence_url="https://www.valuebetennis.com/donnees.htm",
+        data_url="https://www.valuebetennis.com/donnees.htm",
+        description="ATP, WTA, Challenger and ITF singles since 2021 with Pinnacle opening and closing prices.",
+        fetch_fn=archives.fetch_valuebetennis,
+    ),
+    "bet_better": SourceAdapter(
+        name="bet_better",
+        sports=("basketball",),
+        includes_odds=True,
+        licence="CC-BY-4.0 (declared; built from The Odds API)",
+        licence_url="https://huggingface.co/datasets/edushinka/closing-odds-vs-results-14-leagues",
+        data_url="https://huggingface.co/datasets/edushinka/closing-odds-vs-results-14-leagues",
+        description="NBA since 2021 with margin-free probabilities taken shortly before the start.",
+        fetch_fn=archives.fetch_bet_better,
+    ),
+    "betfair_cricket": SourceAdapter(
+        name="betfair_cricket",
+        sports=("cricket",),
+        includes_odds=True,
+        licence="Published for modelling with a disclaimer, no explicit licence",
+        licence_url="https://betfair-datascientists.github.io/data/dataListing/",
+        data_url="https://betfair-datascientists.github.io/data/dataListing/",
+        description="Big Bash matches since 2020 with exchange prices at the first ball, before commission.",
+        fetch_fn=archives.fetch_betfair_cricket,
     ),
     "the_odds_api": SourceAdapter(
         name="the_odds_api",

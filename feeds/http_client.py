@@ -29,6 +29,12 @@ DEFAULT_ALLOWED_HOSTS: frozenset[str] = frozenset(
         "www.espn.com",
         "www.theguardian.com",
         "api.the-odds-api.com",
+        "www.valuebetennis.com",
+        "huggingface.co",
+        "betfair-datascientists.github.io",
+        # The soccer archive is served through a redirect to Google storage.
+        "www.kaggle.com",
+        "storage.googleapis.com",
     }
 )
 

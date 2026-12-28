@@ -44,13 +44,23 @@ SPORT_ALIASES: dict[str, str] = {
 }
 
 VALID_RESULTS: frozenset[str | None] = frozenset({"home", "away", "draw", None})
-VALID_ODDS_KINDS: frozenset[str | None] = frozenset({"closing", "opening", "unknown", None})
+# "fair" marks prices rebuilt from a margin-free probability. Nobody offered them, so
+# they can score a forecast but must never be used for a bet.
+VALID_ODDS_KINDS: frozenset[str | None] = frozenset({"closing", "opening", "unknown", "fair", None})
 UTC_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
 # Facts known before a game starts. Each is written only when a source has it.
 VALID_STAGES: frozenset[str] = frozenset({"regular", "playoff"})
-CONTEXT_TEXT_FIELDS: tuple[str, ...] = ("local_date", "stage", "venue", "home_lead", "away_lead")
-OPENING_ODDS_FIELDS: tuple[str, ...] = ("open_home", "open_draw", "open_away")
+# pool names a group of leagues that share teams through promotion, tier 1 is the top.
+CONTEXT_TEXT_FIELDS: tuple[str, ...] = (
+    "local_date", "stage", "venue", "home_lead", "away_lead", "pool", "level", "surface",
+)
+# Opening prices, and the best price among many bookmakers at the close.
+EXTRA_ODDS_FIELDS: tuple[str, ...] = (
+    "open_home", "open_draw", "open_away", "best_home", "best_draw", "best_away",
+)
+# home_games and away_games count games won in a tennis match.
+COUNT_FIELDS: tuple[str, ...] = ("tier", "home_games", "away_games")
 
 
 def normalize_sport(raw: str) -> str:
@@ -287,7 +297,7 @@ def make_game(
     if not time_known:
         record["time_known"] = False
     for name, value in (context or {}).items():
-        if name not in CONTEXT_TEXT_FIELDS and name not in OPENING_ODDS_FIELDS:
+        if name not in CONTEXT_TEXT_FIELDS + EXTRA_ODDS_FIELDS + COUNT_FIELDS:
             raise ValueError(f"Unknown context field {name!r}")
         value = value.strip() if isinstance(value, str) else value
         if value not in (None, ""):
@@ -333,9 +343,13 @@ def validate_game(game: dict[str, Any]) -> None:
             raise ValueError(f"Field {name!r} must be a non-empty string when present")
     if game.get("stage", "regular") not in VALID_STAGES:
         raise ValueError(f"Invalid stage: {game['stage']!r}")
+    for name in COUNT_FIELDS:
+        count = game.get(name, 1)
+        if isinstance(count, bool) or not isinstance(count, int) or count < (name == "tier"):
+            raise ValueError(f"Field {name!r} must be a whole number, got {count!r}")
     if "local_date" in game:
         dt.date.fromisoformat(game["local_date"])
-    for name in OPENING_ODDS_FIELDS:
+    for name in EXTRA_ODDS_FIELDS:
         if name in game:
             od = game[name]
             if isinstance(od, bool) or not isinstance(od, (int, float)) or not math.isfinite(od) or od <= 1.0:

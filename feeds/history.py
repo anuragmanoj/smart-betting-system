@@ -7,6 +7,7 @@ such as the stage and the starting pitcher, onto the priced rows.
 from __future__ import annotations
 
 import collections
+import datetime as dt
 from typing import Any, Iterable
 
 from .http_client import HttpClient
@@ -33,7 +34,7 @@ NHL_NAMES = {
 }
 
 MLB_NAMES = {
-    "ANA": "Los Angeles Angels", "ARI": "Arizona Diamondbacks", "ATH": "Athletics",
+    "ANA": "Los Angeles Angels", "MON": "Washington Nationals", "ARI": "Arizona Diamondbacks", "ATH": "Athletics",
     "ATL": "Atlanta Braves", "BAL": "Baltimore Orioles", "BOS": "Boston Red Sox",
     "CHA": "Chicago White Sox", "CHN": "Chicago Cubs", "CIN": "Cincinnati Reds",
     "CLE": "Cleveland Guardians", "COL": "Colorado Rockies", "DET": "Detroit Tigers",
@@ -46,11 +47,18 @@ MLB_NAMES = {
     "TOR": "Toronto Blue Jays", "WAS": "Washington Nationals",
 }
 
+# The price archives use these names for the same franchises.
+MLB_NAMES |= {
+    "Cleveland Indians": "Cleveland Guardians",
+    "Oakland Athletics": "Athletics",
+    "St Louis Cardinals": "St.Louis Cardinals",
+}
+
 # sport: (results source, names, first season to load)
 RESULTS = {
     "basketball": ("hoopr_nba", NBA_NAMES, 2003),
     "ice_hockey": ("neil_paine_nhl", NHL_NAMES, 2006),
-    "baseball": ("retrosheet", MLB_NAMES, 2010),
+    "baseball": ("retrosheet", MLB_NAMES, 2004),
 }
 
 
@@ -64,45 +72,63 @@ def rename(games: Iterable[dict[str, Any]], names: dict[str, str]) -> list[dict[
     return renamed
 
 
-def add_context(
-    priced: list[dict[str, Any]], results: list[dict[str, Any]]
+def join(
+    priced: list[dict[str, Any]], results: list[dict[str, Any]], *, by: str = "score"
 ) -> tuple[list[dict[str, Any]], int]:
-    """Copy stage, neutral site and named starters from results onto priced rows.
+    """Combine priced rows with a results source that covers the same games.
 
-    Rows match on local date and both teams. Two games on one date are paired in
-    playing order, and only when both sources list the same number of games.
-    Scores must agree, so a wrong pairing is dropped instead of kept. Returns the
-    rows and how many were matched.
+    A game is the same one when both teams have the same scores, or with
+    by="winner" the same winner, no more than a day apart. The outcome only
+    identifies the game: the facts copied onto the priced row (start time, stage,
+    venue, named starters) were all known before it started. Results without a
+    price are kept, so ratings still see every game.
+
+    Returns the combined rows and how many priced rows found their partner.
     """
 
-    def by_fixture(games: list[dict[str, Any]]) -> dict[tuple[str, str, str], list[dict[str, Any]]]:
-        fixtures = collections.defaultdict(list)
-        for game in sorted(games, key=lambda g: (g["start_utc"], g["event_id"])):
-            fixtures[(game["local_date"], game["home"], game["away"])].append(game)
-        return fixtures
+    def key(game: dict[str, Any]) -> frozenset[tuple[str, Any]]:
+        if by == "score":
+            return frozenset({(game["home"], game["home_score"]), (game["away"], game["away_score"])})
+        return frozenset({(game["home"], game["result"] == "home"), (game["away"], game["result"] == "away")})
 
-    known = by_fixture(results)
-    last_regular = max(
-        (g["local_date"] for g in results if g.get("stage") == "regular"), default=""
-    )
-    merged, matched = [], 0
-    for key, rows in by_fixture(priced).items():
-        others = known.get(key, [])
-        pairs = zip(rows, others) if len(rows) == len(others) else ((row, None) for row in rows)
-        for row, other in pairs:
-            row = dict(row)
-            if other is not None and all(
-                row[side] == other[side] for side in ("home_score", "away_score")
-            ):
-                matched += 1
-                row["neutral"] = other["neutral"]
-                for name in ("stage", "home_lead", "away_lead"):
-                    if name in other:
-                        row[name] = other[name]
-            elif last_regular and row["local_date"] > last_regular:
-                row["stage"] = "playoff"
-            merged.append(row)
-    return sort_and_validate_games(merged), matched
+    def day(game: dict[str, Any]) -> int:
+        return dt.date.fromisoformat(game["local_date"]).toordinal()
+
+    def order(game: dict[str, Any]) -> tuple[str, str]:
+        return game["start_utc"], game["event_id"]
+
+    unused = collections.defaultdict(list)
+    for game in sorted(results, key=order):
+        unused[key(game)].append(game)
+    last_regular = max((g["local_date"] for g in results if g.get("stage") == "regular"), default="")
+
+    combined, matched = [], 0
+    for game in sorted(priced, key=order):
+        row = dict(game)
+        near = [g for g in unused[key(game)] if abs(day(g) - day(game)) <= 1]
+        if near and game["result"] is not None:
+            other = min(near, key=lambda g: abs(day(g) - day(game)))
+            unused[key(game)].remove(other)
+            matched += 1
+            swapped = other["home"] != row["home"]
+            # Sources only disagree on the home side when neither team is at home.
+            # The cricket results do not say who is at home, so there it means nothing.
+            row["neutral"] = other["neutral"] or (swapped and game["sport"] != "cricket")
+            for name in ("stage", "venue"):
+                if name in other:
+                    row[name] = other[name]
+            for side, source in (("home", "away" if swapped else "home"), ("away", "home" if swapped else "away")):
+                for name in ("score", "lead"):
+                    if other.get(f"{source}_{name}") is not None:
+                        row[f"{side}_{name}"] = other[f"{source}_{name}"]
+            if row.get("time_known") is False and other.get("time_known") is not False:
+                row["start_utc"] = other["start_utc"]
+                del row["time_known"]
+        elif last_regular and game["local_date"] > last_regular:
+            row["stage"] = "playoff"
+        combined.append(row)
+    combined += [game for games in unused.values() for game in games]
+    return sort_and_validate_games(combined), matched
 
 
 def load_history(client: HttpClient, sport: str, last_season: int) -> list[dict[str, Any]]:
@@ -110,3 +136,38 @@ def load_history(client: HttpClient, sport: str, last_season: int) -> list[dict[
     source, names, first = RESULTS[sport]
     games = fetch_games(client, sport=sport, seasons=set(range(first, last_season + 1)), source=source)
     return sort_and_validate_games(rename(games, names))
+
+
+def link_names(
+    priced: list[dict[str, Any]], results: list[dict[str, Any]]
+) -> dict[tuple[str, str], str]:
+    """Map (pool, results name) to the priced name of the same team.
+
+    Two sources that cover the same season agree on league, date and score. A
+    pair of names is linked when it meets in at least five such matches, far more
+    often than any other pair, and in both directions.
+    """
+    index = collections.defaultdict(list)
+    for game in priced:
+        index[(game["league"], game["local_date"], game["home_score"], game["away_score"])].append(game)
+    forward: dict[tuple[str, str], collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    backward: dict[tuple[str, str], collections.Counter[str]] = collections.defaultdict(collections.Counter)
+    for game in results:
+        if game["result"] is None or "pool" not in game:
+            continue
+        key = (game["league"], game["local_date"], game["home_score"], game["away_score"])
+        for other in index[key]:
+            for side in ("home", "away"):
+                forward[(game["pool"], game[side])][other[side]] += 1
+                backward[(game["pool"], other[side])][game[side]] += 1
+
+    def clear_winner(votes: collections.Counter[str]) -> str | None:
+        (name, count), *rest = votes.most_common(2)
+        return name if count >= 5 and (not rest or count >= 2 * rest[0][1]) else None
+
+    links = {}
+    for (pool, name), votes in forward.items():
+        best = clear_winner(votes)
+        if best is not None and clear_winner(backward[(pool, best)]) == name:
+            links[(pool, name)] = best
+    return links

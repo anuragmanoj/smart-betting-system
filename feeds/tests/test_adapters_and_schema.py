@@ -82,7 +82,7 @@ class AdapterParsingTests(unittest.TestCase):
             payload,
             season_slug="2024-25",
             league_code="en.1",
-            fallback_league_name="English Premier League",
+            league_name="English Premier League",
             tz_name="Europe/London",
         )
         self.assertEqual(len(games), 2)

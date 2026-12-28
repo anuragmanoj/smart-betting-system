@@ -4,9 +4,15 @@ from __future__ import annotations
 import json
 import unittest
 
-from feeds.history import NBA_NAMES, add_context, rename
+from feeds.history import NBA_NAMES, join, link_names, rename
 from feeds.schema import make_game
-from feeds.sources import parse_cricsheet_match_json, parse_pinnacle_csv, parse_retrosheet_gamelog_text
+from feeds.sources import (
+    parse_cricsheet_match_json,
+    parse_neil_paine_nhl_csv,
+    parse_openfootball_league_json,
+    parse_pinnacle_csv,
+    parse_retrosheet_gamelog_text,
+)
 
 
 def _match(gender: str, tour: str) -> bytes:
@@ -65,33 +71,96 @@ class HistoryJoinTests(unittest.TestCase):
             {"home": "Brooklyn Nets", "away": "New Orleans Pelicans"},
         )
 
-    def test_doubleheader_starters_follow_playing_order(self) -> None:
+    def test_doubleheader_starters_go_to_the_right_game(self) -> None:
         priced = [
             _row("pinnacle", "b", 1, 4, start="2025-05-01T23:00:00Z"),
             _row("pinnacle", "a", 5, 2, start="2025-05-01T17:00:00Z"),
         ]
+        # The second source lists the two games the other way round.
         results = [
-            _row("retrosheet", "20250501_1", 5, 2, home_lead="first", stage="regular"),
-            _row("retrosheet", "20250501_2", 1, 4, home_lead="second", stage="regular"),
+            _row("retrosheet", "20250501_1", 1, 4, home_lead="late", stage="regular"),
+            _row("retrosheet", "20250501_2", 5, 2, home_lead="early", stage="regular"),
         ]
-        rows, matched = add_context(priced, results)
-        self.assertEqual(matched, 2)
-        self.assertEqual([r["home_lead"] for r in rows], ["first", "second"])
+        rows, matched = join(priced, results)
+        self.assertEqual((len(rows), matched), (2, 2))
+        self.assertEqual({r["event_id"]: r["home_lead"] for r in rows}, {"a": "early", "b": "late"})
 
-    def test_a_pair_with_different_scores_is_not_joined(self) -> None:
+    def test_different_scores_stay_two_games(self) -> None:
         priced = [_row("pinnacle", "a", 5, 2)]
-        results = [_row("retrosheet", "x", 6, 2, home_lead="wrong", stage="regular")]
-        rows, matched = add_context(priced, results)
-        self.assertEqual(matched, 0)
-        self.assertNotIn("home_lead", rows[0])
+        results = [_row("retrosheet", "x", 6, 2, home_lead="other", stage="regular")]
+        rows, matched = join(priced, results)
+        self.assertEqual((len(rows), matched), (2, 0))
+        self.assertNotIn("home_lead", next(r for r in rows if r["source"] == "pinnacle"))
 
-    def test_unequal_game_counts_are_not_guessed(self) -> None:
-        priced = [_row("pinnacle", "a", 5, 2)]
-        results = [
-            _row("retrosheet", "1", 5, 2, home_lead="first"),
-            _row("retrosheet", "2", 5, 2, home_lead="second"),
-        ]
-        self.assertEqual(add_context(priced, results)[1], 0)
+    def test_one_result_is_never_used_twice(self) -> None:
+        priced = [_row("pinnacle", "a", 5, 2), _row("pinnacle", "b", 5, 2)]
+        self.assertEqual(join(priced, [_row("retrosheet", "x", 5, 2)])[1], 1)
+
+    def test_swapped_sides_mean_a_neutral_site(self) -> None:
+        priced = _row("pinnacle", "a", 5, 2, home_lead=None)
+        other = _row("retrosheet", "x", 2, 5, home_lead="valley ace", away_lead="harbour ace")
+        other["home"], other["away"] = other["away"], other["home"]
+        ((row,), matched) = join([priced], [other])
+        self.assertEqual(matched, 1)
+        self.assertTrue(row["neutral"])
+        self.assertEqual((row["home_lead"], row["away_lead"]), ("harbour ace", "valley ace"))
+
+
+def _soccer(source: str, day: int, home: str, away: str, score: tuple[int, int]):
+    result = "home" if score[0] > score[1] else "away" if score[0] < score[1] else "draw"
+    return make_game(
+        sport="soccer",
+        league="Premier League",
+        event_id=f"{day}-{home}-{away}",
+        start_utc=f"2025-05-{day:02d}T00:00:00Z",
+        home=home,
+        away=away,
+        neutral=False,
+        home_score=score[0],
+        away_score=score[1],
+        result=result,
+        source=source,
+        context={"local_date": f"2025-05-{day:02d}", "pool": "England", "tier": 1},
+    )
+
+
+class SoccerNameTests(unittest.TestCase):
+    def _seasons(self, matches: int):
+        scores = [(day % 4, day % 3) for day in range(1, matches + 1)]
+        priced = [_soccer("pinnacle", d, "Wolves", "Spurs", s) for d, s in enumerate(scores, 1)]
+        other = [_soccer("openfootball", d, "Wolverhampton", "Tottenham", s) for d, s in enumerate(scores, 1)]
+        return priced, other
+
+    def test_names_that_share_many_matches_are_linked(self) -> None:
+        self.assertEqual(
+            link_names(*self._seasons(6)),
+            {("England", "Wolverhampton"): "Wolves", ("England", "Tottenham"): "Spurs"},
+        )
+
+    def test_too_few_shared_matches_are_not_linked(self) -> None:
+        self.assertEqual(link_names(*self._seasons(4)), {})
+
+    def test_evenly_split_evidence_is_not_linked(self) -> None:
+        priced = [_soccer("pinnacle", d, f"Home {d % 2}", f"Away {d % 2}", (1, 0)) for d in range(1, 13)]
+        other = [_soccer("openfootball", d, "Alpha", "Beta", (1, 0)) for d in range(1, 13)]
+        self.assertEqual(link_names(priced, other), {})
+
+    def test_league_name_does_not_depend_on_the_file(self) -> None:
+        leagues = set()
+        for title in ("Primera División de España 2015/16", "Spain Primera División 2024/25"):
+            payload = {
+                "name": title,
+                "matches": [{"date": "2025-05-01", "team1": "A", "team2": "B", "score": {"ft": [1, 0]}}],
+            }
+            (game,) = parse_openfootball_league_json(
+                json.dumps(payload),
+                season_slug="2024-25",
+                league_code="es.1",
+                league_name="LaLiga",
+                tz_name="Europe/Madrid",
+            )
+            leagues.add((game["league"], game["pool"], game["tier"]))
+        self.assertEqual(leagues, {("LaLiga", "Spain", 1)})
 
 
 class ContextFieldTests(unittest.TestCase):
@@ -125,6 +194,15 @@ class ContextFieldTests(unittest.TestCase):
         row[101:105] = ["away01", "Away Pitcher", "home01", "Home Pitcher"]
         (game,) = parse_retrosheet_gamelog_text(",".join(row) + "\n")
         self.assertEqual((game["home_lead"], game["away_lead"]), ("home01", "away01"))
+
+    def test_neutral_site_hockey_is_kept_once(self) -> None:
+        header = "game_ID,season,date,playoff,neutral,name1,name2,team1,team2,score1,score2,is_home\n"
+        rows = (
+            "202412310CHI,2025,2024-12-31,0,1,St. Louis Blues,Chicago Blackhawks,STL,CHI,6,2,0\n"
+            "202412310CHI,2025,2024-12-31,0,1,Chicago Blackhawks,St. Louis Blues,CHI,STL,2,6,0\n"
+        )
+        (game,) = parse_neil_paine_nhl_csv(header + rows, seasons={2025})
+        self.assertEqual((game["home"], game["home_score"], game["neutral"]), ("Chicago Blackhawks", 2, True))
 
     def test_unknown_context_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
