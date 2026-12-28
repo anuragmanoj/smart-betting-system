@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::stats::{Scores, Summary};
-use super::{Config, Game, Market, Replay, Sport};
+use super::ratings::{Layout, Names, Row};
+use super::settings::Settings;
+use super::stats::{Daily, Scores, Summary};
+use super::{BetAt, BetWith, Config, Game, Market, Replay, Sport};
 use crate::json_io::{encode_probs, req};
 use crate::kelly::devig_multiplicative;
 use crate::{ExecutionMode, JsonError, JsonValue as Value, MarketOdds, Outcome, OutcomeProbs};
@@ -37,9 +39,73 @@ fn config(value: Option<&Value>) -> Result<Config, JsonError> {
             "season_regression" => cfg.season_regression = v.as_f64()?,
             "bootstrap_seed" => cfg.bootstrap_seed = v.as_u64()?,
             "include_predictions" => cfg.include_predictions = boolean(v)?,
+            "model" => {
+                cfg.ratings_model = match v.as_str()? {
+                    "elo" => false,
+                    "ratings" => true,
+                    _ => return Err(JsonError("model must be elo or ratings".into())),
+                };
+                cfg.extended = true;
+            }
+            "ratings" => {
+                for (name, fields) in v.as_object()? {
+                    let sport = Sport::parse(name)
+                        .ok_or_else(|| JsonError(format!("unknown sport '{name}'")))?;
+                    let mut settings = Settings::new(sport);
+                    for (key, value) in fields.as_object()? {
+                        settings.set(sport, key, value)?;
+                    }
+                    cfg.ratings.insert(sport, settings);
+                }
+                cfg.extended = true;
+            }
+            "score_from" => {
+                cfg.score_from = date(v.as_str()?)?;
+                cfg.extended = true;
+            }
+            "levels" => {
+                let mut levels = BTreeSet::new();
+                for value in v.as_array()? {
+                    let name = value.as_str()?;
+                    if name.trim().is_empty() {
+                        return Err(JsonError("empty level".into()));
+                    }
+                    levels.insert(name.to_owned());
+                }
+                cfg.levels = Some(levels);
+                cfg.extended = true;
+            }
+            "result_lag_hours" => {
+                cfg.lag = v.as_f64()? * 3600.;
+                if !cfg.lag.is_finite() || cfg.lag < 0. {
+                    return Err(JsonError("invalid result_lag_hours".into()));
+                }
+                cfg.extended = true;
+            }
+            "bet_with" => {
+                cfg.bet_with = match v.as_str()? {
+                    "model" => BetWith::Model,
+                    "market" => BetWith::Market,
+                    "blend" => BetWith::Blend,
+                    _ => return Err(JsonError("invalid bet_with".into())),
+                };
+                cfg.extended = true;
+            }
+            "bet_at" => {
+                cfg.bet_at = match v.as_str()? {
+                    "close" => BetAt::Close,
+                    "open" => BetAt::Open,
+                    "best" => BetAt::Best,
+                    _ => return Err(JsonError("invalid bet_at".into())),
+                };
+                cfg.extended = true;
+            }
+            "report_blend" => cfg.report_blend = boolean(v)?,
             _ => return Err(JsonError(format!("unknown backtest config field '{name}'"))),
         }
     }
+    cfg.report_blend |= cfg.bet_with != BetWith::Model;
+    cfg.extended |= cfg.report_blend;
     cfg.sim.validate()?;
     if cfg.min_edge < 0. {
         return Err(JsonError("min_edge must be non-negative".into()));
@@ -104,6 +170,12 @@ fn timestamp(s: &str) -> Result<u64, JsonError> {
     Ok(((days * 24 + hour) * 60 + minute) * 60 + second)
 }
 
+pub(super) fn date(s: &str) -> Result<u64, JsonError> {
+    timestamp(&format!("{s}T00:00:00Z"))
+        .map(|t| t / 86400)
+        .map_err(|_| JsonError("expected a valid YYYY-MM-DD date".into()))
+}
+
 fn optional(obj: &Object, key: &str) -> Result<Option<f64>, JsonError> {
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -111,19 +183,21 @@ fn optional(obj: &Object, key: &str) -> Result<Option<f64>, JsonError> {
     }
 }
 
-fn market(obj: &Object, sport: Sport) -> Result<Option<Market>, JsonError> {
-    let prices = [
-        optional(obj, "odds_home")?,
-        optional(obj, "odds_draw")?,
-        optional(obj, "odds_away")?,
-    ];
-    if prices.iter().flatten().any(|&p| p <= 1.) {
-        return Err(JsonError("decimal odds must exceed 1".into()));
-    }
-    if let Some(v) = obj.get("odds_kind").filter(|v| **v != Value::Null) {
-        if !matches!(v.as_str()?, "opening" | "closing" | "unknown") {
-            return Err(JsonError("invalid odds_kind".into()));
+fn market(
+    obj: &Object,
+    sport: Sport,
+    names: [&str; 3],
+    extended: bool,
+) -> Result<Option<Market>, JsonError> {
+    let mut prices = [None; 3];
+    for (price, key) in prices.iter_mut().zip(names) {
+        *price = optional(obj, key)?;
+        if price.is_some_and(|p| p <= 1.) {
+            return Err(JsonError("decimal odds must exceed 1".into()));
         }
+    }
+    if extended && sport != Sport::Soccer {
+        prices[1] = None;
     }
     let fair = match prices {
         [Some(home), Some(draw), Some(away)] if sport == Sport::Soccer => {
@@ -142,7 +216,11 @@ fn market(obj: &Object, sport: Sport) -> Result<Option<Market>, JsonError> {
     Ok(Some(Market { prices, fair }))
 }
 
-fn game(value: &Value) -> Result<Game<'_>, JsonError> {
+fn game<'a>(
+    value: &'a Value,
+    cfg: &Config,
+    names: &mut BTreeMap<Sport, Names<'a>>,
+) -> Result<Game<'a>, JsonError> {
     let obj = value.as_object()?;
     let text = |name: &str| {
         let s = req(obj, name)?.as_str()?;
@@ -171,12 +249,99 @@ fn game(value: &Value) -> Result<Game<'_>, JsonError> {
         Value::Null => None,
         v => Some(Outcome::parse(v.as_str()?)?),
     };
+    let context = |key: &str| obj.get(key).map(|_| text(key)).transpose();
+    let league = text("league")?;
+    let pool = context("pool")?.unwrap_or(league);
+    let level = context("level")?.unwrap_or("");
+    let neutral = boolean(req(obj, "neutral")?)?;
+    let start = timestamp(text("start_utc")?)?;
+    let day = context("local_date")?
+        .map(date)
+        .transpose()?
+        .unwrap_or(start / 86400);
+    let playoff = match context("stage")? {
+        None | Some("regular") => false,
+        Some("playoff") => true,
+        _ => return Err(JsonError("invalid stage".into())),
+    };
+    let tier = obj.get("tier").map(Value::as_u64).transpose()?.unwrap_or(1);
+    if tier == 0 {
+        return Err(JsonError("tier must be positive".into()));
+    }
+    let difference = home_score.zip(away_score).map(|(h, a)| h - a);
+    let margin = match (obj.get("home_games"), obj.get("away_games")) {
+        (None, None) => difference.unwrap_or(0.),
+        (Some(h), Some(a)) => {
+            let (h, a) = (h.as_u64()? as f64, a.as_u64()? as f64);
+            if h + a > 0. {
+                (h - a) / (h + a)
+            } else {
+                0.
+            }
+        }
+        _ => return Err(JsonError("home_games and away_games must be paired".into())),
+    };
+    let names = names.entry(sport).or_default();
+    let rating = Row {
+        day: day as i64,
+        teams: [home, away].map(|team| names.id("team", pool, team)),
+        leads: [context("home_lead")?, context("away_lead")?]
+            .map(|lead| lead.map(|name| names.id("lead", pool, name))),
+        surface: context("surface")?
+            .and_then(|s| s.split_whitespace().next_back())
+            .map(|kind| [home, away].map(|team| names.id(kind, pool, team))),
+        host: (!neutral).then(|| [names.id("home", league, ""), names.id("home", pool, home)]),
+        level: names.level(level),
+        tier,
+        playoff,
+        atp_slam: level == "grand_slam" && league.starts_with("ATP"),
+        soccer: sport == Sport::Soccer,
+        margin,
+    };
+    let fair_only = match obj.get("odds_kind") {
+        None | Some(Value::Null) => false,
+        Some(v) => match v.as_str()? {
+            "fair" => true,
+            "opening" | "closing" | "unknown" => false,
+            _ => return Err(JsonError("invalid odds_kind".into())),
+        },
+    };
+    let close = market(
+        obj,
+        sport,
+        ["odds_home", "odds_draw", "odds_away"],
+        cfg.extended,
+    )?;
+    let open = market(
+        obj,
+        sport,
+        ["open_home", "open_draw", "open_away"],
+        cfg.extended,
+    )?;
+    let best = market(
+        obj,
+        sport,
+        ["best_home", "best_draw", "best_away"],
+        cfg.extended,
+    )?;
+    let offered = match cfg.bet_at {
+        BetAt::Close => close,
+        BetAt::Open => open,
+        BetAt::Best => best,
+    };
+    let benchmark = if cfg.bet_at == BetAt::Open {
+        open
+    } else {
+        close
+    };
     Ok(Game {
         sport,
-        league: text("league")?,
+        league,
+        level,
+        rating,
         source: text("source")?,
         event_id: text("event_id")?,
-        start: timestamp(text("start_utc")?)?,
+        start,
         time_known: obj
             .get("time_known")
             .map(boolean)
@@ -184,14 +349,22 @@ fn game(value: &Value) -> Result<Game<'_>, JsonError> {
             .unwrap_or(true),
         home,
         away,
-        neutral: boolean(req(obj, "neutral")?)?,
-        margin: home_score.zip(away_score).map(|(h, a)| (h - a).abs()),
+        neutral,
+        margin: difference.map(f64::abs),
         result,
-        market: market(obj, sport)?,
+        market: benchmark.map(|m| m.fair),
+        closing: close.map(|m| m.fair),
+        offer: if fair_only { None } else { offered },
     })
 }
 
-pub(super) fn decode(input: &Value) -> Result<(Vec<Game<'_>>, Config), JsonError> {
+pub(super) struct Decoded<'a> {
+    pub games: Vec<Game<'a>>,
+    pub cfg: Config,
+    pub layouts: BTreeMap<Sport, Layout>,
+}
+
+pub(super) fn decode(input: &Value) -> Result<Decoded<'_>, JsonError> {
     let root = input.as_object()?;
     if root.contains_key("mode") {
         return Err(JsonError(
@@ -202,8 +375,10 @@ pub(super) fn decode(input: &Value) -> Result<(Vec<Game<'_>>, Config), JsonError
     let rows = req(root, "games")?.as_array()?;
     let mut games = Vec::with_capacity(rows.len());
     let mut seen = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for (i, row) in rows.iter().enumerate() {
-        let g = game(row).map_err(|e| JsonError(format!("games[{i}]: {}", e.0)))?;
+        let g =
+            game(row, &cfg, &mut names).map_err(|e| JsonError(format!("games[{i}]: {}", e.0)))?;
         if !seen.insert((g.source, g.event_id)) {
             return Err(JsonError(format!(
                 "games[{i}]: duplicate source and event_id"
@@ -211,19 +386,41 @@ pub(super) fn decode(input: &Value) -> Result<(Vec<Game<'_>>, Config), JsonError
         }
         games.push(g);
     }
-    Ok((games, cfg))
+    games.sort_unstable_by_key(|g| (g.start, g.event_id, g.source));
+    let layouts = names
+        .into_iter()
+        .map(|(sport, names)| (sport, names.layout()))
+        .collect();
+    Ok(Decoded {
+        games,
+        cfg,
+        layouts,
+    })
 }
 
 fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
     Value::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 
-pub(super) fn prediction(game: &Game, p: OutcomeProbs) -> Value {
-    object([
-        ("source", Value::String(game.source.into())),
-        ("event_id", Value::String(game.event_id.into())),
-        ("probs", encode_probs(&p)),
-    ])
+pub(super) fn prediction(
+    game: &Game,
+    p: OutcomeProbs,
+    pooled: Option<(OutcomeProbs, OutcomeProbs)>,
+    extended: bool,
+) -> Value {
+    let mut out = BTreeMap::from([
+        ("source".into(), Value::String(game.source.into())),
+        ("event_id".into(), Value::String(game.event_id.into())),
+        ("probs".into(), encode_probs(&p)),
+    ]);
+    if let Some(fair) = game.market.filter(|_| extended) {
+        out.insert("market".into(), encode_probs(&fair));
+    }
+    if let Some((alone, mix)) = pooled {
+        out.insert("recalibrated".into(), encode_probs(&alone));
+        out.insert("blend".into(), encode_probs(&mix));
+    }
+    Value::Object(out)
 }
 
 fn scores(s: &Scores) -> Value {
@@ -241,7 +438,14 @@ fn scores(s: &Scores) -> Value {
     ])
 }
 
-fn summary(s: &Summary, seed: u64) -> Value {
+fn interval(bounds: Option<[f64; 2]>) -> Value {
+    bounds.map_or(Value::Null, |b| {
+        Value::Array(b.into_iter().map(Value::Number).collect())
+    })
+}
+
+fn summary(s: &Summary, cfg: &Config, weights: Option<[f64; 2]>) -> Value {
+    let seed = cfg.bootstrap_seed;
     let ledger = &s.ledger;
     let measured = |x| {
         if ledger.bets == 0 {
@@ -250,38 +454,83 @@ fn summary(s: &Summary, seed: u64) -> Value {
             Value::Number(x)
         }
     };
-    let interval = ledger.interval(seed).map_or(Value::Null, |bounds| {
-        Value::Array(bounds.into_iter().map(Value::Number).collect())
-    });
-    object([
-        ("games", Value::UInt(s.games)),
-        ("predicted", Value::UInt(s.predicted)),
-        ("void_draws", Value::UInt(s.void_draws)),
-        ("model", scores(&s.model)),
-        ("model_with_odds", scores(&s.model_with_odds)),
-        ("market", scores(&s.market)),
-        ("bets", Value::UInt(ledger.bets)),
-        ("staked", measured(ledger.staked())),
-        ("profit", measured(ledger.profit())),
-        ("roi", ledger.roi().map_or(Value::Null, Value::Number)),
-        ("roi_ci95", interval),
-        ("max_drawdown", measured(ledger.drawdown)),
-    ])
+    let mut report = BTreeMap::from([
+        ("games".into(), Value::UInt(s.games)),
+        ("predicted".into(), Value::UInt(s.predicted)),
+        ("void_draws".into(), Value::UInt(s.void_draws)),
+        ("model".into(), scores(&s.model)),
+        ("model_with_odds".into(), scores(&s.model_with_odds)),
+        ("market".into(), scores(&s.market)),
+        ("bets".into(), Value::UInt(ledger.bets)),
+        ("staked".into(), measured(ledger.staked())),
+        ("profit".into(), measured(ledger.profit())),
+        (
+            "roi".into(),
+            ledger.roi().map_or(Value::Null, Value::Number),
+        ),
+        ("roi_ci95".into(), interval(ledger.interval(seed))),
+        ("max_drawdown".into(), measured(ledger.drawdown)),
+    ]);
+    let paired = |d: &Daily| {
+        object([
+            ("mean", d.mean().map_or(Value::Null, Value::Number)),
+            ("ci95", interval(d.interval(seed))),
+        ])
+    };
+    if cfg.report_blend {
+        report.insert("recalibrated".into(), scores(&s.recalibrated));
+        report.insert("blend".into(), scores(&s.blend));
+        report.insert(
+            "comparisons".into(),
+            object([
+                ("model_vs_market", paired(&s.comparisons[0])),
+                ("blend_vs_market", paired(&s.comparisons[1])),
+                ("blend_vs_recalibrated", paired(&s.comparisons[2])),
+            ]),
+        );
+        if let Some([a, b]) = weights {
+            report.insert(
+                "blend_weights".into(),
+                object([("model", Value::Number(a)), ("market", Value::Number(b))]),
+            );
+        }
+    }
+    if cfg.extended {
+        report.insert(
+            "flat".into(),
+            object([
+                ("bets", Value::UInt(s.flat.count)),
+                ("roi", s.flat.mean().map_or(Value::Null, Value::Number)),
+                ("roi_ci95", interval(s.flat.interval(seed))),
+            ]),
+        );
+    }
+    if cfg.bet_at == BetAt::Open {
+        report.insert(
+            "closing_value".into(),
+            object([
+                ("count", Value::UInt(s.closing.count)),
+                ("mean", s.closing.mean().map_or(Value::Null, Value::Number)),
+                ("ci95", interval(s.closing.interval(seed))),
+            ]),
+        );
+    }
+    Value::Object(report)
 }
 
 pub(super) fn encode(replay: Replay, cfg: &Config) -> Value {
     let sports = replay
         .by_sport
         .iter()
-        .map(|(sport, s)| (sport.as_str().to_owned(), summary(s, cfg.bootstrap_seed)))
+        .map(|(sport, s)| {
+            let weights = replay.blends.get(sport).map_or([0., 1.], |b| b.weights());
+            (sport.as_str().to_owned(), summary(s, cfg, Some(weights)))
+        })
         .collect();
     let mut report = BTreeMap::from([
         ("mode".into(), Value::String(cfg.sim.mode.as_str().into())),
         ("by_sport".into(), Value::Object(sports)),
-        (
-            "overall".into(),
-            summary(&replay.overall, cfg.bootstrap_seed),
-        ),
+        ("overall".into(), summary(&replay.overall, cfg, None)),
     ]);
     if cfg.include_predictions {
         report.insert("predictions".into(), Value::Array(replay.predictions));

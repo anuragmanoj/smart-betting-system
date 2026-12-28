@@ -74,7 +74,7 @@ class Model:
         if found is None:
             return start, spread * spread, start
         mean, variance, last, start = found
-        away = day - last
+        away = max(day - last, 0)  # local dates can run backwards across time zones
         if away >= self.break_days:
             mean = start + kept * (mean - start)
             variance = kept * kept * variance + (1 - kept * kept) * spread * spread

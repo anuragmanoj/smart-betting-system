@@ -360,3 +360,306 @@ fn resampling_the_same_large_win_twice_preserves_finite_roi() {
     close(ci[0].as_f64().unwrap(), -1.);
     close(ci[1].as_f64().unwrap(), 30.);
 }
+
+fn with_fields(row: String, fields: &str) -> String {
+    format!("{},{fields}}}", row.strip_suffix('}').unwrap())
+}
+
+fn prediction(root: &Object, index: usize) -> &Object {
+    root["predictions"].as_array().unwrap()[index]
+        .as_object()
+        .unwrap()
+}
+
+#[test]
+fn legacy_reports_keep_their_shape_and_ignore_unknown_game_fields() {
+    let row = game(1, "01-01T12:00", "home");
+    let config = r#""include_predictions":true"#;
+    let baseline = invoke(std::slice::from_ref(&row), config);
+    let extra = with_fields(row, r#""future_field":{"value":1}"#);
+    let root = report(std::slice::from_ref(&extra), config);
+    assert_eq!(baseline.stdout, invoke(&[extra], config).stdout);
+    assert_eq!(obj(&root, "overall").len(), 12);
+    assert_eq!(prediction(&root, 0).len(), 3);
+}
+
+#[test]
+fn fair_prices_score_the_market_but_cannot_fund_a_bet() {
+    let fair = game(1, "01-01T12:00", "home").replace("closing", "fair");
+    let root = report(&[fair], r#""model":"ratings","report_blend":true"#);
+    let s = obj(&root, "overall");
+    close(number(obj(s, "market"), "log_loss"), 3_f64.ln());
+    close(number(obj(s, "blend"), "games"), 1.);
+    close(number(s, "bets"), 0.);
+    close(number(obj(s, "flat"), "bets"), 0.);
+}
+
+#[test]
+fn lag_hides_a_result_until_the_exact_release_time() {
+    let rows = [
+        game(1, "01-01T12:00", "home"),
+        game(2, "01-01T17:29", "away"),
+        game(3, "01-01T17:30", "home"),
+    ];
+    let p = homes(&rows, r#","model":"ratings","result_lag_hours":5.5"#);
+    assert_eq!(&p[..2], &[0.5, 0.5]);
+    assert!(p[2] > 0.5);
+    let unknown = [
+        with_fields(game(1, "01-01T00:00", "home"), r#""time_known":false"#),
+        game(2, "01-02T00:00", "away"),
+    ];
+    assert!(homes(&unknown, r#","model":"ratings","result_lag_hours":48"#)[1] > 0.5);
+}
+
+#[test]
+fn starter_surface_and_home_strengths_follow_their_own_keys() {
+    // A zero team spread isolates the three optional contributions.
+    let cfg = r#","model":"ratings","ratings":{
+        "tennis":{"team":[0,0,1],"lead":[1,0,1],"surface":[1,0,1],"win_bonus":1},
+        "cricket":{"team":[0,0,1],"team_home":[1,0,1],"home":0,"win_bonus":1}
+    }"#;
+    let first = game(1, "01-01T12:00", "home");
+    let next = game(2, "01-02T12:00", "home");
+    let after = |a, b| homes(&[a, b], cfg)[1];
+
+    let start = with_fields(first.clone(), r#""home_lead":"X""#);
+    let switched = with_fields(next.clone(), r#""away_lead":"X""#);
+    assert!(after(start.clone(), switched.clone()) < 0.5);
+    close(after(start, switched.replace("Tour", "Other")), 0.5);
+
+    let hard = with_fields(first.clone(), r#""surface":"Indoor Hard""#);
+    let outdoor = with_fields(next.clone(), r#""surface":"Outdoor Hard""#);
+    assert!(after(hard.clone(), outdoor.clone()) > 0.5);
+    close(after(hard, outdoor.replace("Hard", "Clay")), 0.5);
+
+    let hosted = first.replace("tennis", "cricket").replace("true", "false");
+    let next = next.replace("tennis", "cricket");
+    let home = next.replace("true", "false");
+    assert!(after(hosted.clone(), home.clone()) > 0.5);
+    close(after(hosted.clone(), home.replace("\"A\"", "\"C\"")), 0.5);
+    close(after(hosted, next), 0.5);
+}
+
+#[test]
+fn excluded_dates_and_levels_still_teach_the_ratings() {
+    let rows = [
+        with_fields(game(1, "01-01T12:00", "home"), r#""level":"tour""#),
+        with_fields(game(2, "01-02T12:00", "home"), r#""level":"itf""#),
+        with_fields(game(3, "01-03T12:00", "home"), r#""level":"tour""#),
+    ];
+    let cfg = r#""model":"ratings","include_predictions":true,"score_from":"2024-01-02","levels":["tour"]"#;
+    let root = report(&rows, cfg);
+    let s = obj(&root, "overall");
+    close(number(s, "games"), 1.);
+    close(number(s, "predicted"), 1.);
+    close(number(s, "bets"), 1.);
+    assert_eq!(root["predictions"].as_array().unwrap().len(), 1);
+    let predicted = |r: &Object| number(obj(prediction(r, 0), "probs"), "home");
+    for i in 0..2 {
+        let mut changed = rows.clone();
+        changed[i] = rows[i].replace(r#""result":"home""#, r#""result":"away""#);
+        assert!(predicted(&report(&changed, cfg)) < predicted(&root));
+    }
+}
+
+#[test]
+fn blend_refits_only_on_earlier_utc_days_including_before_score_from() {
+    // Crossing 200 at noon must not change the evening forecast's weights.
+    let tour = |id, start, result| with_fields(game(id, start, result), r#""level":"tour""#);
+    let mut rows: Vec<_> = (0..199).map(|i| tour(i, "01-01T12:00", "home")).collect();
+    rows.extend([
+        tour(199, "01-02T12:00", "home"),
+        tour(200, "01-02T18:00", "away"),
+        tour(201, "01-03T12:00", "home"),
+        tour(202, "01-03T14:00", "away"),
+    ]);
+    // Neither a different sport nor an excluded level may tip the training count to 200.
+    rows.push(with_fields(
+        game(203, "01-01T12:00", "away").replace("Tour", "Other"),
+        r#""level":"itf""#,
+    ));
+    rows.push(tour(204, "01-01T12:00", "home").replace("tennis", "cricket"));
+    let cfg = r#""model":"ratings","report_blend":true,"levels":["tour"],"score_from":"2024-01-02","include_predictions":true,
+        "ratings":{"tennis":{"team":[0.45,0.0002,1],"noise":0.75,"win_bonus":0.4}}"#;
+    let before = report(&rows, cfg);
+    rows[201] = tour(201, "01-03T12:00", "away");
+    let after = report(&rows, cfg);
+    for i in 0..=2 {
+        assert_eq!(prediction(&before, i), prediction(&after, i));
+    }
+    assert_ne!(
+        prediction(&before, 3)["probs"],
+        prediction(&after, 3)["probs"]
+    );
+    assert_ne!(
+        prediction(&before, 3)["blend"],
+        prediction(&after, 3)["blend"]
+    );
+    close(
+        number(obj(prediction(&before, 1), "blend"), "home"),
+        1. / 3.,
+    );
+    // Reference fit on the first 201 rows.
+    fn weights(r: &Object) -> &Object {
+        obj(obj(obj(r, "by_sport"), "tennis"), "blend_weights")
+    }
+    assert_eq!(weights(&before), weights(&after));
+    close(number(weights(&before), "model"), -0.017720870060131184);
+    close(number(weights(&before), "market"), -1.1399624712375938);
+    assert!(!obj(&before, "overall").contains_key("blend_weights"));
+}
+
+#[test]
+fn flat_stakes_continue_after_a_full_kelly_loss() {
+    let mut rows: Vec<_> = (0..10).map(|i| game(i, "01-01T12:00", "away")).collect();
+    rows.push(game(10, "01-02T12:00", "home").replace("Tour", "Other"));
+    let root = report(
+        &rows,
+        r#""report_blend":true,"kelly_fraction":1,"max_stake_pct":0.1"#,
+    );
+    let s = obj(&root, "overall");
+    close(number(s, "bets"), 10.);
+    let flat = obj(s, "flat");
+    close(number(flat, "bets"), 11.);
+    close(number(flat, "roi"), -8. / 11.);
+    let bounds = flat["roi_ci95"].as_array().unwrap();
+    close(bounds[0].as_f64().unwrap(), -1.);
+    close(bounds[1].as_f64().unwrap(), 2.);
+}
+
+#[test]
+fn paired_losses_and_flat_returns_resample_whole_days() {
+    let mut rows = vec![];
+    for d in 1..=2 {
+        for (hour, result) in [(12, "home"), (18, "away")] {
+            let id = 100 * d + hour;
+            let row = game(id, &format!("01-0{d}T{hour}:00"), result);
+            rows.push(row.replace("Tour", &format!("Tour{id}")));
+        }
+    }
+    let root = report(&rows, r#""report_blend":true"#);
+    let s = obj(&root, "overall");
+    let paired = obj(obj(s, "comparisons"), "model_vs_market");
+    let expected = (8_f64 / 9.).ln() / 2.;
+    close(number(paired, "mean"), expected);
+    for bound in paired["ci95"].as_array().unwrap() {
+        close(bound.as_f64().unwrap(), expected);
+    }
+    for bound in obj(s, "flat")["roi_ci95"].as_array().unwrap() {
+        close(bound.as_f64().unwrap(), 0.5);
+    }
+}
+
+#[test]
+fn best_changes_only_the_offer_and_open_also_changes_the_market() {
+    let rows = [with_fields(
+        game(1, "01-01T12:00", "away"),
+        r#""best_home":3.3,"best_away":2.1,"open_home":4,"open_away":1.5"#,
+    )];
+    for (source, roi) in [("model", -1.), ("market", 1.1), ("blend", 1.1)] {
+        let cfg = format!(r#""bet_at":"best","bet_with":"{source}","include_predictions":true"#);
+        let root = report(&rows, &cfg);
+        let s = obj(&root, "overall");
+        close(number(obj(prediction(&root, 0), "market"), "home"), 1. / 3.);
+        close(number(s, "roi"), roi);
+        assert!(!s.contains_key("closing_value"));
+    }
+    let root = report(
+        &rows,
+        r#""bet_at":"open","report_blend":true,"include_predictions":true"#,
+    );
+    let s = obj(&root, "overall");
+    for key in ["market", "recalibrated", "blend"] {
+        close(number(obj(prediction(&root, 0), key), "home"), 3. / 11.);
+        close(number(obj(s, key), "log_loss"), (11_f64 / 8.).ln());
+    }
+    let value = obj(s, "closing_value");
+    close(number(value, "count"), 1.);
+    close(number(value, "mean"), 1. / 3.);
+}
+
+#[test]
+fn invalid_rating_settings_and_replay_options_are_rejected() {
+    for setting in [
+        r#""unknown":1"#,
+        r#""noise":0"#,
+        r#""noise":1e999"#,
+        r#""team":[-1,0,1]"#,
+        r#""lead":[1,-1,0.5]"#,
+        r#""surface":[1,0,1.1]"#,
+        r#""league_home":[1,0]"#,
+        r#""rested":[1.5,1]"#,
+        r#""break_days":0"#,
+        r#""power":0"#,
+    ] {
+        let cfg = format!(r#""model":"ratings","ratings":{{"tennis":{{{setting}}}}}"#);
+        assert!(!invoke(&[], &cfg).status.success(), "{setting}");
+    }
+    for cfg in [
+        r#""model":"other""#,
+        r#""ratings":{"unknown":{}}"#,
+        r#""result_lag_hours":-1"#,
+        r#""score_from":"2024-02-30""#,
+        r#""bet_with":"other""#,
+        r#""bet_at":"other""#,
+    ] {
+        assert!(!invoke(&[], cfg).status.success(), "{cfg}");
+    }
+}
+
+#[test]
+fn two_way_market_ignores_draw_quotes_and_pushes_reserve_exposure() {
+    let rows: Vec<_> = (0..5)
+        .map(|id| {
+            let result = if id == 0 { "draw" } else { "home" };
+            let row = game(id, "01-01T12:00", result).replace("odds_draw\":null", "odds_draw\":5");
+            with_fields(row, r#""best_home":12,"best_draw":100,"best_away":1.1"#)
+        })
+        .collect();
+    for source in ["blend", "market"] {
+        let config = format!(
+            r#""bet_with":"{source}","bet_at":"best","kelly_fraction":1,"max_stake_pct":0.25"#
+        );
+        let root = report(&rows, &config);
+        let s = obj(&root, "overall");
+        close(number(obj(s, "market"), "log_loss"), 3_f64.ln());
+        close(number(obj(s, "blend"), "games"), 4.);
+        close(number(s, "staked"), 800.);
+        close(number(obj(s, "flat"), "bets"), 4.);
+    }
+}
+
+#[test]
+fn tuning_warms_on_target_dates_and_never_fits_on_check_results() {
+    use smart_betting_system::backtest::{starting_settings, Sport, Training};
+
+    let mut rows: Vec<_> = (1..=8)
+        .map(|day| {
+            let level = if day == 2 { "itf" } else { "tour" };
+            with_fields(
+                game(day, &format!("01-{day:02}T12:00"), "home"),
+                &format!(r#""level":"{level}""#),
+            )
+        })
+        .collect();
+    let prepare = |rows: &[String]| {
+        let input = parse_json(&format!(r#"{{"games":[{}]}}"#, rows.join(","))).unwrap();
+        Training::new(&input, Sport::Tennis, Some("2024-01-07")).unwrap()
+    };
+    let data = prepare(&rows);
+    let settings = starting_settings(Sport::Tennis);
+    let config = r#","model":"ratings","levels":["tour"]"#;
+    let losses: Vec<_> = homes(&rows, config).iter().map(|p| -p.ln()).collect();
+    assert_eq!(losses.len(), 7);
+    // First target warms up, four fit, and two are reserved for the check.
+    let expected = losses[1..5].iter().sum::<f64>() / 4.;
+    close(data.fit_loss(&settings), expected);
+    let mut other = settings.clone();
+    other.iter_mut().find(|s| s.0 == "noise").unwrap().1 = JsonValue::Number(2.);
+    let (games, difference, _) = data.compare(&settings, &other).unwrap();
+    assert_eq!(games, 2);
+    rows[6] = rows[6].replace(r#""result":"home""#, r#""result":"away""#);
+    let changed = prepare(&rows);
+    close(changed.fit_loss(&settings), expected);
+    assert_ne!(changed.compare(&settings, &other).unwrap().1, difference);
+}

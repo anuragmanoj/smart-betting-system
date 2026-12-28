@@ -48,3 +48,10 @@
 - **Summary:** Keep downloads in a separate standard-library Python package, `feeds/`. It writes the games file that `backtest` reads, allows only listed HTTPS hosts, and never places bets.
 - **Rationale:** Real results and odds are needed to test the models, while the Rust engine keeps its zero-dependency, offline guarantee.
 - **Alternatives considered:** A network client in the Rust crate (breaks ADR-001), or committing datasets (repository size and redistribution terms).
+
+## ADR-008: Uncertainty-aware ratings and a walk-forward market baseline
+- **Status:** Accepted
+- **Date:** 2026-12-28
+- **Summary:** Use one margin-based rating model across the seven sports for evaluation. Keep Elo as the default for existing reports. Fit the blend and a market-only recalibration separately for each sport using earlier UTC days. Keep the settings search outside the shipped binary and reserve the check years for comparison.
+- **Rationale:** Fixed Elo updates treat a new starter and a well-observed team alike. Tracking uncertainty lets a result move the less certain strengths more, including after long breaks. A blend can improve on quoted probabilities simply by adjusting market confidence. Comparing paired log losses against a market recalibrated on the same history isolates the extra information from the ratings. Whole-day resampling keeps related results together. Fair prices provide a benchmark only. All stakes remain virtual.
+- **Alternatives considered:** Keep separate Elo rules for each sport (no uncertainty per strength), compare only against the raw market (confounds calibration with model contribution), or fit weights on the full history (leaks future outcomes).

@@ -10,14 +10,16 @@ pub(super) struct Scores {
 }
 
 impl Scores {
-    pub fn record(&mut self, probs: OutcomeProbs, outcome: Outcome) {
+    pub fn record(&mut self, probs: OutcomeProbs, outcome: Outcome) -> f64 {
         let p = probs.as_array();
         self.games += 1;
-        self.log_loss -= p[outcome.index()].max(1e-12).ln();
+        let loss = -p[outcome.index()].max(1e-12).ln();
+        self.log_loss += loss;
         for (i, value) in p.iter().enumerate() {
             let target = if i == outcome.index() { 1. } else { 0. };
             self.brier += (value - target).powi(2);
         }
+        loss
     }
 }
 
@@ -143,51 +145,86 @@ impl Ledger {
     }
 
     /// Paired percentile bootstrap on realized (stake, profit) settlement blocks.
-    pub fn interval(&self, mut seed: u64) -> Option<[f64; 2]> {
-        const SAMPLES: usize = 2000;
-        let n = self.groups.len();
-        if n < 2 {
-            return None;
-        }
-        // A very large settlement can appear n times in a resample. A common
-        // power-of-two scale preserves the ratio and avoids overflowing sums.
-        let limit = f64::MAX / (2. * n as f64);
-        let scaled: Vec<_>;
-        let blocks = if self
-            .groups
+    pub fn interval(&self, seed: u64) -> Option<[f64; 2]> {
+        (self.groups.len() >= 2).then(|| interval(&self.groups, seed))
+    }
+}
+
+fn interval(groups: &[Flow], mut seed: u64) -> [f64; 2] {
+    const SAMPLES: usize = 2000;
+    let n = groups.len();
+    // A very large settlement can appear n times in a resample. A common
+    // power-of-two scale preserves the ratio and avoids overflowing sums.
+    let limit = f64::MAX / (2. * n as f64);
+    let scaled: Vec<_>;
+    let blocks = if groups
+        .iter()
+        .any(|g| g.staked > limit || g.profit.abs() > limit)
+    {
+        let scale = 0.5 / n.next_power_of_two() as f64;
+        scaled = groups
             .iter()
-            .any(|g| g.staked > limit || g.profit.abs() > limit)
-        {
-            let scale = 0.5 / n.next_power_of_two() as f64;
-            scaled = self
-                .groups
-                .iter()
-                .map(|g| Flow {
-                    staked: g.staked * scale,
-                    profit: g.profit * scale,
-                })
-                .collect();
-            &scaled
-        } else {
-            &self.groups
-        };
-        let mut samples = Vec::with_capacity(SAMPLES);
-        for _ in 0..SAMPLES {
-            let mut sample = Flow::default();
-            for _ in 0..n {
-                // SplitMix64 with a multiply-high mapping into [0, n).
-                seed = seed.wrapping_add(0x9e3779b97f4a7c15);
-                let mut x = seed;
-                x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
-                x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
-                x ^= x >> 31;
-                let index = ((u128::from(x) * n as u128) >> 64) as usize;
-                sample.add(blocks[index]);
-            }
-            samples.push(sample.roi());
+            .map(|g| Flow {
+                staked: g.staked * scale,
+                profit: g.profit * scale,
+            })
+            .collect();
+        &scaled
+    } else {
+        groups
+    };
+    let mut samples = Vec::with_capacity(SAMPLES);
+    for _ in 0..SAMPLES {
+        let mut sample = Flow::default();
+        for _ in 0..n {
+            // SplitMix64 with a multiply-high mapping into [0, n).
+            seed = seed.wrapping_add(0x9e3779b97f4a7c15);
+            let mut x = seed;
+            x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+            x ^= x >> 31;
+            let index = ((u128::from(x) * n as u128) >> 64) as usize;
+            sample.add(blocks[index]);
         }
-        samples.sort_unstable_by(f64::total_cmp);
-        Some([samples[SAMPLES / 40], samples[SAMPLES - 1 - SAMPLES / 40]])
+        samples.push(sample.roi());
+    }
+    samples.sort_unstable_by(f64::total_cmp);
+    [samples[SAMPLES / 40], samples[SAMPLES - 1 - SAMPLES / 40]]
+}
+
+// One unit of weight per observation, sampled in whole UTC days.
+#[derive(Default)]
+pub(super) struct Daily {
+    pub count: u64,
+    sum: f64,
+    last: Option<u64>,
+    blocks: Vec<Flow>,
+}
+
+impl Daily {
+    pub fn add(&mut self, day: u64, value: f64) {
+        if self.last != Some(day) {
+            self.blocks.push(Flow::default());
+            self.last = Some(day);
+        }
+        self.blocks.last_mut().unwrap().add(Flow {
+            staked: 1.,
+            profit: value,
+        });
+        self.count += 1;
+        self.sum += value;
+    }
+
+    pub fn mean(&self) -> Option<f64> {
+        (self.count > 0).then(|| self.sum / self.count as f64)
+    }
+
+    pub fn interval(&self, seed: u64) -> Option<[f64; 2]> {
+        match self.blocks.len() {
+            0 => None,
+            1 => Some([self.blocks[0].roi(); 2]),
+            _ => Some(interval(&self.blocks, seed)),
+        }
     }
 }
 
@@ -199,6 +236,11 @@ pub(super) struct Summary {
     pub model_with_odds: Scores,
     pub market: Scores,
     pub ledger: Ledger,
+    pub recalibrated: Scores,
+    pub blend: Scores,
+    pub comparisons: [Daily; 3],
+    pub flat: Daily,
+    pub closing: Daily,
 }
 
 impl Summary {
@@ -211,6 +253,33 @@ impl Summary {
             model_with_odds: Scores::default(),
             market: Scores::default(),
             ledger: Ledger::new(initial),
+            recalibrated: Scores::default(),
+            blend: Scores::default(),
+            comparisons: Default::default(),
+            flat: Daily::default(),
+            closing: Daily::default(),
+        }
+    }
+
+    pub fn record(
+        &mut self,
+        day: u64,
+        p: OutcomeProbs,
+        result: Outcome,
+        market: Option<OutcomeProbs>,
+        pooled: Option<(OutcomeProbs, OutcomeProbs)>,
+    ) {
+        let model = self.model.record(p, result);
+        if let Some(fair) = market {
+            self.model_with_odds.record(p, result);
+            let baseline = self.market.record(fair, result);
+            if let Some((alone, mix)) = pooled {
+                let recalibrated = self.recalibrated.record(alone, result);
+                let blend = self.blend.record(mix, result);
+                self.comparisons[0].add(day, model - baseline);
+                self.comparisons[1].add(day, blend - baseline);
+                self.comparisons[2].add(day, blend - recalibrated);
+            }
         }
     }
 }

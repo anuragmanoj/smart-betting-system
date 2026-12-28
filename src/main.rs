@@ -106,7 +106,9 @@ fn run(args: &[String]) -> Result<String, String> {
     if args.len() > 2 {
         return Err("unexpected extra arguments; pass JSON payload on stdin".to_owned());
     }
-    let input = read_stdin_bounded(32 * 1024 * 1024)?;
+    // Multi-season tennis files exceed the smaller fitting and simulation limit.
+    let limit_mib = if cmd == "backtest" { 128 } else { 32 };
+    let input = read_stdin_bounded(limit_mib * 1024 * 1024)?;
     match cmd {
         "fit" => run_fit(&input),
         "predict" => run_predict(&input),

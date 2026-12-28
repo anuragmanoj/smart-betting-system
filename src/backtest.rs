@@ -1,16 +1,39 @@
 //! Offline walk-forward evaluation. Only a completed group can change ratings or cash.
 
+mod blend;
 mod elo;
 mod json;
+mod ratings;
+mod settings;
 mod stats;
+mod training;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::kelly::kelly_fraction_single;
 use crate::{DomainError, JsonError, JsonValue, Outcome, OutcomeProbs, SimConfig};
+use blend::Blend;
 use elo::League;
 pub use elo::Sport;
+use ratings::{Model, Row};
+pub use settings::starting_settings;
+use settings::Settings;
 use stats::{Summary, Ticket};
+pub use training::Training;
+
+#[derive(PartialEq)]
+enum BetAt {
+    Close,
+    Open,
+    Best,
+}
+
+#[derive(PartialEq)]
+enum BetWith {
+    Model,
+    Blend,
+    Market,
+}
 
 struct Config {
     sim: SimConfig,
@@ -21,6 +44,15 @@ struct Config {
     season_regression: f64,
     bootstrap_seed: u64,
     include_predictions: bool,
+    ratings_model: bool,
+    ratings: BTreeMap<Sport, Settings>,
+    score_from: u64,
+    levels: Option<BTreeSet<String>>,
+    lag: f64,
+    bet_with: BetWith,
+    bet_at: BetAt,
+    report_blend: bool,
+    extended: bool,
 }
 
 impl Default for Config {
@@ -34,6 +66,15 @@ impl Default for Config {
             season_regression: 0.25,
             bootstrap_seed: 42,
             include_predictions: false,
+            ratings_model: false,
+            ratings: BTreeMap::new(),
+            score_from: 0,
+            levels: None,
+            lag: 0.,
+            bet_with: BetWith::Model,
+            bet_at: BetAt::Close,
+            report_blend: false,
+            extended: false,
         }
     }
 }
@@ -50,15 +91,28 @@ struct Game<'a> {
     neutral: bool,
     margin: Option<f64>,
     result: Option<Outcome>,
-    market: Option<Market>,
+    level: &'a str,
+    rating: Row,
+    market: Option<OutcomeProbs>,
+    closing: Option<OutcomeProbs>,
+    offer: Option<Market>,
 }
 
 impl Game<'_> {
     fn day(&self) -> u64 {
         self.start / 86400
     }
+
+    fn scored(&self) -> bool {
+        self.result != Some(Outcome::Draw) || self.sport == Sport::Soccer
+    }
+
+    fn seconds(&self) -> f64 {
+        self.start as f64 - 62_135_596_800. // Unix epoch, as in the reference clock.
+    }
 }
 
+#[derive(Clone, Copy)]
 struct Market {
     prices: [Option<f64>; 3],
     fair: OutcomeProbs,
@@ -87,56 +141,111 @@ impl Market {
     }
 }
 
+fn groups<'a>(games: &'a [Game<'a>]) -> impl Iterator<Item = &'a [Game<'a>]> {
+    games.chunk_by(|a, b| a.day() == b.day()).flat_map(|day| {
+        let whole_day = day.iter().any(|g| !g.time_known);
+        day.chunk_by(move |a, b| whole_day || a.start == b.start)
+    })
+}
+
 struct Replay<'a> {
     leagues: BTreeMap<(Sport, &'a str), League<'a>>,
+    ratings: BTreeMap<Sport, Model>,
+    waiting: VecDeque<(f64, &'a Game<'a>, Outcome, OutcomeProbs)>,
+    blends: BTreeMap<Sport, Blend>,
     by_sport: BTreeMap<Sport, Summary>,
     overall: Summary,
     predictions: Vec<JsonValue>,
 }
 
 impl<'a> Replay<'a> {
-    fn group(&mut self, games: &[Game<'a>], cfg: &Config) -> Result<(), DomainError> {
-        let mut updates = Vec::with_capacity(games.len());
+    fn group(&mut self, games: &'a [Game<'a>], cfg: &Config) -> Result<(), DomainError> {
+        // Keep prediction order even when a later result would be available sooner.
+        let now = games[0].seconds();
+        while self.waiting.front().is_some_and(|row| row.0 <= now) {
+            let (_, game, result, p) = self.waiting.pop_front().unwrap();
+            let league = self.leagues.get_mut(&(game.sport, game.league)).unwrap();
+            if let Some(model) = self.ratings.get_mut(&game.sport) {
+                model.update(&game.rating, result);
+                league.played += 1;
+            } else {
+                league.update(game, result, p, cfg);
+            }
+        }
         for game in games {
             let sport = self
                 .by_sport
                 .entry(game.sport)
                 .or_insert_with(|| Summary::new(cfg.sim.initial_bankroll));
-            sport.games += 1;
-            self.overall.games += 1;
+            let eligible = cfg
+                .levels
+                .as_ref()
+                .is_none_or(|levels| levels.contains(game.level));
+            let counted = eligible && game.day() >= cfg.score_from;
+            if counted {
+                sport.games += 1;
+                self.overall.games += 1;
+            }
             let Some(result) = game.result else { continue };
-            let key = (game.sport, game.league);
-            let league = self.leagues.entry(key).or_default();
-            let p = league.predict(game, cfg);
-            updates.push((key, game, result, p));
-            if league.played < cfg.warmup_games {
+            let league = self.leagues.entry((game.sport, game.league)).or_default();
+            let p = if let Some(model) = self.ratings.get(&game.sport) {
+                let p = model.predict(&game.rating);
+                p.validate(1e-9)?;
+                p
+            } else {
+                league.predict(game, cfg)
+            };
+            let delay = if !game.time_known && cfg.lag > 0. {
+                86400.
+            } else {
+                cfg.lag
+            };
+            self.waiting
+                .push_back((game.seconds() + delay, game, result, p));
+            if !eligible {
+                continue;
+            }
+            let pooled = game.market.filter(|_| cfg.report_blend).map(|market| {
+                let blend = self.blends.entry(game.sport).or_default();
+                blend.forecast(game.day(), p, market, game.scored().then_some(result))
+            });
+            if !counted || league.played < cfg.warmup_games {
                 continue;
             }
             if cfg.include_predictions {
-                self.predictions.push(json::prediction(game, p));
+                self.predictions
+                    .push(json::prediction(game, p, pooled, cfg.extended));
             }
-            let void = result == Outcome::Draw && game.sport != Sport::Soccer;
-            let selection = match &game.market {
-                Some(market) => market.select(p, cfg)?,
-                None => None,
+            let forecast = match cfg.bet_with {
+                BetWith::Model => Some(p),
+                BetWith::Market => pooled.map(|(recalibrated, _)| recalibrated),
+                BetWith::Blend => pooled.map(|(_, blend)| blend),
+            };
+            let selection = match (game.offer, forecast) {
+                (Some(offer), Some(probs)) => offer.select(probs, cfg)?,
+                _ => None,
             };
             for summary in [&mut *sport, &mut self.overall] {
                 summary.predicted += 1;
-                if void {
-                    summary.void_draws += 1;
+                if game.scored() {
+                    summary.record(game.day(), p, result, game.market, pooled);
                 } else {
-                    summary.model.record(p, result);
-                    if let Some(market) = &game.market {
-                        summary.model_with_odds.record(p, result);
-                        summary.market.record(market.fair, result);
-                    }
+                    summary.void_draws += 1;
                 }
                 if let Some((index, price, fraction)) = selection {
                     let payout = if index == result.index() { price } else { 0. };
                     summary.ledger.pending.push(Ticket {
                         fraction,
-                        payout: (!void).then_some(payout),
+                        payout: game.scored().then_some(payout),
                     });
+                    if cfg.extended && game.scored() {
+                        summary.flat.add(game.day(), payout - 1.);
+                        if let (BetAt::Open, Some(close)) = (&cfg.bet_at, game.closing) {
+                            summary
+                                .closing
+                                .add(game.day(), price * close.as_array()[index] - 1.);
+                        }
+                    }
                 }
             }
         }
@@ -146,34 +255,38 @@ impl<'a> Replay<'a> {
         for summary in self.by_sport.values_mut() {
             summary.ledger.settle(&cfg.sim)?;
         }
-        for (key, game, result, p) in updates {
-            self.leagues
-                .get_mut(&key)
-                .unwrap()
-                .update(game, result, p, cfg);
-        }
         Ok(())
     }
 }
 
 /// Decode a shared games file, replay it in UTC order and return a deterministic report.
 pub fn run(input: &JsonValue) -> Result<JsonValue, JsonError> {
-    let (mut games, cfg) = json::decode(input)?;
-    games.sort_unstable_by_key(|g| (g.start, g.event_id, g.source));
+    let json::Decoded {
+        games,
+        mut cfg,
+        layouts,
+    } = json::decode(input)?;
+    let mut ratings = BTreeMap::new();
+    if cfg.ratings_model {
+        for (sport, layout) in layouts {
+            let settings = cfg
+                .ratings
+                .remove(&sport)
+                .unwrap_or_else(|| Settings::new(sport));
+            ratings.insert(sport, Model::new(settings, &layout));
+        }
+    }
     let mut replay = Replay {
         leagues: BTreeMap::new(),
+        ratings,
+        waiting: VecDeque::new(),
+        blends: BTreeMap::new(),
         by_sport: BTreeMap::new(),
         overall: Summary::new(cfg.sim.initial_bankroll),
         predictions: Vec::new(),
     };
-    for day in games.chunk_by(|a, b| a.day() == b.day()) {
-        if day.iter().any(|g| !g.time_known) {
-            replay.group(day, &cfg)?;
-        } else {
-            for group in day.chunk_by(|a, b| a.start == b.start) {
-                replay.group(group, &cfg)?;
-            }
-        }
+    for group in groups(&games) {
+        replay.group(group, &cfg)?;
     }
     Ok(json::encode(replay, &cfg))
 }
