@@ -274,7 +274,8 @@ def make_game(
     context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     has_any_odds = any(x is not None for x in (odds_home, odds_draw, odds_away))
-    resolved_odds_kind = odds_kind if has_any_odds else None
+    # "fair" also describes opening and best prices, so it stays without a last price.
+    resolved_odds_kind = odds_kind if has_any_odds or odds_kind == "fair" else None
     if has_any_odds and resolved_odds_kind is None:
         resolved_odds_kind = "unknown"
     record: dict[str, Any] = {
@@ -313,6 +314,8 @@ def validate_game(game: dict[str, Any]) -> None:
         val = game.get(str_field)
         if not isinstance(val, str) or not val.strip():
             raise ValueError(f"Field {str_field!r} must be a non-empty string, got {val!r}")
+    if game["home"].strip() == game["away"].strip():
+        raise ValueError(f"A side cannot play itself: {game['home']!r}")
     parse_utc_datetime(game.get("start_utc", ""))
     if game.get("time_known") is False and not game["start_utc"].endswith("T00:00:00Z"):
         raise ValueError(f"Date-only game must use T00:00:00Z, got {game['start_utc']!r}")
@@ -336,7 +339,7 @@ def validate_game(game: dict[str, Any]) -> None:
     okind = game.get("odds_kind")
     if okind not in VALID_ODDS_KINDS:
         raise ValueError(f"Invalid odds_kind: {okind!r}")
-    if not has_odds and okind is not None:
+    if not has_odds and okind not in (None, "fair"):
         raise ValueError("odds_kind must be null when all odds fields are null")
     for name in CONTEXT_TEXT_FIELDS:
         if name in game and (not isinstance(game[name], str) or not game[name].strip()):
@@ -354,6 +357,31 @@ def validate_game(game: dict[str, Any]) -> None:
             od = game[name]
             if isinstance(od, bool) or not isinstance(od, (int, float)) or not math.isfinite(od) or od <= 1.0:
                 raise ValueError(f"Field {name!r} must be decimal odds > 1 when present, got {od!r}")
+
+
+def drop_repeats(games: list[dict[str, Any]], *, again_within: int = 0) -> list[dict[str, Any]]:
+    """Keep one row when a source lists a meeting twice. Only for sports where the
+    same two sides cannot meet twice in a day.
+
+    On one day, a row with a start time wins, then the lowest event id. A row up to
+    `again_within` days later is a repeat only if it also has the very same score.
+    """
+
+    def score(game: dict[str, Any]) -> set[tuple[Any, ...]] | None:
+        sides = {(game[s], game[f"{s}_score"], game.get(f"{s}_games")) for s in ("home", "away")}
+        return sides if game["result"] else None
+
+    kept: list[dict[str, Any]] = []
+    latest: dict[frozenset[str], dict[str, Any]] = {}
+    for game in sorted(games, key=lambda g: (g["local_date"], g.get("time_known") is False, g["event_id"])):
+        pair = frozenset((game["home"], game["away"]))
+        if before := latest.get(pair):
+            gap = dt.date.fromisoformat(game["local_date"]) - dt.date.fromisoformat(before["local_date"])
+            if gap.days == 0 or gap.days <= again_within and score(game) and score(game) == score(before):
+                continue
+        latest[pair] = game
+        kept.append(game)
+    return kept
 
 
 def sort_and_validate_games(games: list[dict[str, Any]]) -> list[dict[str, Any]]:

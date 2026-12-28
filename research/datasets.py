@@ -65,7 +65,9 @@ def main() -> None:
     args = parser.parse_args()
 
     games, joined = load(HttpClient(timeout_seconds=60), args.sport)
-    games = [g for g in sort_and_validate_games(games) if g["result"] is not None]
+    # A void game stays: nobody knows that before it starts, and its bet holds a stake.
+    last = max(g["start_utc"] for g in games if g["result"] is not None)
+    games = [g for g in sort_and_validate_games(games) if g["start_utc"] <= last]
     start = SCORE_FROM[args.sport]
     # start_utc can be a day later than the local date, so both must be earlier.
     tuning = [g for g in games if g["start_utc"][:10] < start and g.get("local_date", "") < start]
@@ -74,14 +76,12 @@ def main() -> None:
         path = folder / f"{args.sport}.json"
         path.write_text(json.dumps({"score_from": start, "games": rows}, separators=(",", ":")), encoding="utf-8")
 
-    def priced(rows: list[dict[str, Any]]) -> int:
-        return sum(g["odds_home"] is not None for g in rows)
+    def count(rows: list[dict[str, Any]]) -> str:
+        done = [g for g in rows if g["result"] is not None]
+        priced = sum(g["odds_home"] is not None for g in done)
+        return f"{len(done)} games to {done[-1]['local_date']} ({priced} priced, {len(rows) - len(done)} void)"
 
-    test = games[len(tuning):]
-    print(
-        f"{args.sport}: tuning {len(tuning)} games to {tuning[-1]['local_date']} ({priced(tuning)} priced), "
-        f"test {len(test)} games to {test[-1]['local_date']} ({priced(test)} priced), joined {joined}"
-    )
+    print(f"{args.sport}: tuning {count(tuning)}, test {count(games[len(tuning):])}, joined {joined}")
 
 
 if __name__ == "__main__":

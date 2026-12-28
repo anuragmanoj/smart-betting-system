@@ -78,7 +78,8 @@ def join(
     """Combine priced rows with a results source that covers the same games.
 
     A game is the same one when both teams have the same scores, or with
-    by="winner" the same winner, no more than a day apart. The outcome only
+    by="winner" the same winner, no more than a day apart. A single meeting on the
+    same date also counts when only the scores differ. The outcome only
     identifies the game: the facts copied onto the priced row (start time, stage,
     venue, named starters) were all known before it started. Results without a
     price are kept, so ratings still see every game.
@@ -102,14 +103,46 @@ def join(
         unused[key(game)].append(game)
     last_regular = max((g["local_date"] for g in results if g.get("stage") == "regular"), default="")
 
-    combined, matched = [], 0
+    def winner(game: dict[str, Any]) -> str | None:
+        return game[game["result"]] if game["result"] in ("home", "away") else None
+
+    def meeting(game: dict[str, Any]) -> tuple[str, frozenset[str]]:
+        return game["local_date"], frozenset((game["home"], game["away"]))
+
+    partners: dict[str, dict[str, Any]] = {}
+    alone = collections.defaultdict(list)
     for game in sorted(priced, key=order):
-        row = dict(game)
         near = [g for g in unused[key(game)] if abs(day(g) - day(game)) <= 1]
         if near and game["result"] is not None:
-            other = min(near, key=lambda g: abs(day(g) - day(game)))
+            partners[game["event_id"]] = other = min(near, key=lambda g: abs(day(g) - day(game)))
             unused[key(game)].remove(other)
-            matched += 1
+        else:
+            alone[meeting(game)].append(game)
+    matched = len(partners)
+
+    # Two sources can disagree on a score. If the teams met once that day in both, it is
+    # still one game. When even the winner differs, the priced row cannot be trusted.
+    rejected = set()
+    left = collections.defaultdict(list)
+    for game in (g for games in unused.values() for g in games):
+        left[meeting(game)].append(game)
+    for where, games in alone.items() if by == "score" else ():
+        if len(games) == len(left[where]) == 1:
+            (game,), (other,) = games, left[where]
+            if winner(game) == winner(other):
+                partners[game["event_id"]] = other
+                unused[key(other)].remove(other)
+                matched += 1
+            else:
+                rejected.add(game["event_id"])
+
+    combined = []
+    for game in sorted(priced, key=order):
+        if game["event_id"] in rejected:
+            continue
+        row = dict(game)
+        other = partners.get(game["event_id"])
+        if other:
             swapped = other["home"] != row["home"]
             # Sources only disagree on the home side when neither team is at home.
             # The cricket results do not say who is at home, so there it means nothing.

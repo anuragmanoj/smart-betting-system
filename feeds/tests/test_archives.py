@@ -87,6 +87,15 @@ class FairPriceTests(unittest.TestCase):
         self.assertEqual((game["local_date"], game["odds_kind"]), ("2021-10-19", "fair"))
         self.assertEqual(parse_bet_better(rows, {2021}), [])
 
+    def test_the_label_stays_when_only_an_opening_or_best_price_is_known(self) -> None:
+        for name in ("open", "best"):
+            game = make_game(
+                sport="tennis", league="ATP", event_id="1", start_utc="2024-01-01T12:00:00Z", home="A", away="B",
+                neutral=True, home_score=2, away_score=0, result="home", odds_kind="fair", source="x",
+                context={f"{name}_home": 2.0, f"{name}_away": 2.0},
+            )
+            self.assertEqual(game["odds_kind"], "fair")
+
 
 class SoccerTests(unittest.TestCase):
     HEADER = (
@@ -109,6 +118,11 @@ class SoccerTests(unittest.TestCase):
         self.assertIsNone(game["odds_home"])
         self.assertNotIn("best_home", game)
         self.assertEqual(game["home_score"], 2)
+
+    def test_a_match_listed_twice_counts_once(self) -> None:
+        row = "England: Championship,2012-05-01,Reds,2,Blues,2"
+        rows = [self.HEADER, *(f"{i},{row},{p},3.4,3.8,2.1,3.6,4.2" for i, p in ((8, "2.1"), (7, "2.0")))]
+        self.assertEqual([g["event_id"] for g in parse_beat_the_bookie(rows, {2012})], ["7"])
 
     def test_friendlies_are_ignored(self) -> None:
         self.assertEqual(self._game("World: Club Friendly", "2.0,3.4,3.8,2.1,3.6,4.2"), [])
@@ -137,6 +151,28 @@ class TennisArchiveTests(unittest.TestCase):
         for score in ("w/o", "def.", "3-1 ret.", " ret."):
             self.assertIsNone(self._match(score=score)[0]["result"], score)
         self.assertIsNotNone(self._match(score="6-1 2-1 ret.")[0]["result"])
+
+    def test_a_winner_who_did_not_play_voids_the_match(self) -> None:
+        for winner in ("", "3"):
+            game, _ = self._match(winner=winner)
+            self.assertIsNone(game["result"], winner)
+            self.assertNotIn("home_games", game)
+            self.assertIsNotNone(game["odds_home"])
+
+    def test_a_row_without_two_players_is_skipped(self) -> None:
+        row = "9;2024-02-01 14:00:00;Cup;5;Main tour;atp;dur;Unknown Player;1;Unknown Player;1;;;;;;"
+        self.assertEqual(parse_valuebetennis([self.HEADER, row]), [])
+
+    def test_a_match_listed_twice_keeps_the_row_with_a_start_time(self) -> None:
+        row = "2024-02-01 {};Cup;5;Main tour;atp;dur;{};1.5;2.7;1.4;3.1;1;6-4 6-4"
+        first, second = "Ana A;1;Bea B;2", "Bea B;2;Ana A;1"
+        rows = ["8;" + row.format("00:00:00", first), "9;" + row.format("14:00:00", second)]
+        self.assertEqual([g["event_id"] for g in parse_valuebetennis([self.HEADER, *rows])], ["9"])
+
+    def test_the_same_score_days_later_is_a_repeat_and_another_score_a_rematch(self) -> None:
+        row = "2024-02-0{} 14:00:00;Cup;5;Main tour;atp;dur;Ana A;1;Bea B;2;1.5;2.7;1.4;3.1;1;{}"
+        rows = [f"{i};" + row.format(*r) for i, r in enumerate(((1, "6-4 6-4"), (3, "6-4 6-4"), (4, "6-4 6-3")))]
+        self.assertEqual([g["event_id"] for g in parse_valuebetennis([self.HEADER, *rows])], ["0", "2"])
 
     def test_suspect_closing_prices_are_dropped_unless_asked_for(self) -> None:
         for change in ({"clock": "00:00:00"}, {"closing": "1.02;32.0"}):

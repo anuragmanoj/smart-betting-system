@@ -85,12 +85,22 @@ class HistoryJoinTests(unittest.TestCase):
         self.assertEqual((len(rows), matched), (2, 2))
         self.assertEqual({r["event_id"]: r["home_lead"] for r in rows}, {"a": "early", "b": "late"})
 
-    def test_different_scores_stay_two_games(self) -> None:
+    def test_the_only_meeting_of_a_day_is_one_game_even_if_the_scores_differ(self) -> None:
         priced = [_row("pinnacle", "a", 5, 2)]
-        results = [_row("retrosheet", "x", 6, 2, home_lead="other", stage="regular")]
+        result = _row("retrosheet", "x", 6, 2, home_lead="ace", stage="regular")
+        ((row,), matched) = join(priced, [result])
+        self.assertEqual((matched, row["source"], row["home_score"], row["home_lead"]), (1, "pinnacle", 6, "ace"))
+
+    def test_a_different_score_never_picks_one_game_of_a_doubleheader(self) -> None:
+        priced = [_row("pinnacle", "a", 5, 2)]
+        results = [_row("retrosheet", "x", 6, 2, home_lead="one"), _row("retrosheet", "y", 7, 2, home_lead="two")]
         rows, matched = join(priced, results)
-        self.assertEqual((len(rows), matched), (2, 0))
+        self.assertEqual((len(rows), matched), (3, 0))
         self.assertNotIn("home_lead", next(r for r in rows if r["source"] == "pinnacle"))
+
+    def test_a_price_goes_when_the_sources_name_different_winners(self) -> None:
+        ((row,), matched) = join([_row("pinnacle", "a", 5, 2)], [_row("retrosheet", "x", 1, 2)])
+        self.assertEqual((matched, row["source"]), (0, "retrosheet"))
 
     def test_one_result_is_never_used_twice(self) -> None:
         priced = [_row("pinnacle", "a", 5, 2), _row("pinnacle", "b", 5, 2)]

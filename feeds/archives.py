@@ -19,7 +19,9 @@ from typing import Any, Iterable, Iterator
 
 from .http_client import HttpClient, ResponseTooLargeError, UnsafeContentError
 from .rda import read_tables
-from .schema import make_game, order_tennis_match, parse_decimal_odds, parse_score, sort_and_validate_games
+from .schema import (
+    drop_repeats, make_game, order_tennis_match, parse_decimal_odds, parse_score, sort_and_validate_games,
+)
 
 Game = dict[str, Any]
 
@@ -169,7 +171,7 @@ def parse_beat_the_bookie(lines: Iterable[str], seasons: set[int]) -> list[Game]
                 },
             )
         )
-    return sort_and_validate_games(games)
+    return sort_and_validate_games(drop_repeats(games))
 
 
 def fetch_beat_the_bookie(client: HttpClient, sport: str, seasons: set[int]) -> list[Game]:
@@ -215,8 +217,8 @@ def _finished_set(won: int, lost: int) -> bool:
 def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = False) -> list[Game]:
     """One row per match, with both players in an order that says nothing about the winner.
 
-    A walkover, or a retirement before one full set, voids the match: it keeps no
-    result. A closing price is dropped when the start time is unknown, or when the
+    A walkover, a retirement before one full set or an unknown winner voids the match:
+    it keeps no result. A closing price is dropped when the start time is unknown, or when the
     price moved more than 20 points from the opening, because a few of those were
     recorded after play had begun. The rule never looks at who won.
     """
@@ -224,11 +226,13 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
     for row in csv.DictReader(lines, delimiter=";"):
         level = _TENNIS_LEVELS.get(row["categorie"])
         first, second = row["joueur1"].strip(), row["joueur2"].strip()
-        if level is None or not first or not second:
+        if level is None or not first or not second or first == second:
             continue
         day, clock = row["date"][:10], row["date"][11:]
         time_known = clock not in ("", "00:00:00")
-        first_won = row["vainqueur_id"] == row["joueur1_id"]
+        # Exactly one of the two players must be the winner.
+        winner = [row["vainqueur_id"] == row[f"joueur{n}_id"] for n in (1, 2)]
+        first_won = winner[0]
         # The score is written from the winner's side.
         sets = [(int(a), int(b)) for a, b in _SET.findall(row["score"])]
         done = [s for s in sets if _finished_set(*s)]
@@ -264,7 +268,7 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
             score2=sets_won[1],
             odds1=prices["close1"],
             odds2=prices["close2"],
-            result12=None if not done else "home" if first_won else "away",
+            result12=None if not done or sum(winner) != 1 else "home" if first_won else "away",
         )
         flipped = home != first
         if result is None:
@@ -298,7 +302,7 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
                 },
             )
         )
-    return sort_and_validate_games(games)
+    return sort_and_validate_games(drop_repeats(games, again_within=4))
 
 
 def fetch_valuebetennis(client: HttpClient, sport: str, seasons: set[int]) -> list[Game]:

@@ -1,7 +1,6 @@
 """Entry point for `python3 -m feeds`."""
 from __future__ import annotations
 
-import sys
 
 from .cli import main
 
