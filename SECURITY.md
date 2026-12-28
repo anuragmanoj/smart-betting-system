@@ -10,7 +10,7 @@
 - **Resource & DoS bounds:**
   - `MAX_JSON_BYTES = 32 MiB` on stdin and `parse_json`
   - `MAX_JSON_NODES = 1_500_000` cumulative parsed JSON value nodes
-  - `MAX_BACKTEST_BYTES = 512 MiB` and `MAX_BACKTEST_NODES = 16_000_000` for the `backtest` command alone, because several seasons of tennis need about 200 MB
+  - `MAX_BACKTEST_BYTES = 512 MiB` and `MAX_BACKTEST_NODES = 16_000_000` for the `backtest` command alone, because several seasons of tennis need about 200 MB. Such a file takes about 2 GB of memory
   - `MAX_JSON_DEPTH = 64` on both JSON parse (including empty containers) and serialize paths
   - `MAX_DECODE_ITEMS = 100_000` on decoded match, fixture, and simulation event arrays
   - `MAX_TEAMS = 1024` on fitted and decoded team vectors
