@@ -626,6 +626,7 @@ fn invalid_rating_settings_and_replay_options_are_rejected() {
         r#""model":"other""#,
         r#""ratings":{"unknown":{}}"#,
         r#""result_lag_hours":-1"#,
+        r#""result_lag_hours":1e16"#,
         r#""score_from":"2024-02-30""#,
         r#""bet_with":"other""#,
         r#""bet_at":"other""#,
@@ -791,6 +792,25 @@ fn an_unknown_result_moves_no_refit_and_no_earlier_forecast() {
 }
 
 #[test]
+fn an_extra_refit_leaves_no_trace_in_the_next_one() {
+    let mut rows: Vec<_> = (0..500)
+        .map(|i| {
+            let day = 1 + i / 20;
+            let result = if i % 5 == 0 { "away" } else { "home" };
+            let price = format!("odds_home\":{}", 1.4 + (i % 7) as f64 * 0.3);
+            game(i, &format!("01-{day:02}T12:00"), result).replace("odds_home\":3", &price)
+        })
+        .collect();
+    rows.push(game(501, "03-25T12:00", "home"));
+    let config = r#""report_blend":true,"include_predictions":true"#;
+    let without = report(&rows, config);
+    // This void game is the only one of its 30 days, so it alone causes a refit.
+    rows.insert(500, game(500, "02-20T12:00", "?").replace(r#""?""#, "null"));
+    let with = report(&rows, config);
+    assert_eq!(prediction(&without, 500), prediction(&with, 500));
+}
+
+#[test]
 fn a_void_game_holds_its_stake_like_any_other_and_pays_it_back() {
     let config = r#""result_lag_hours":5,"report_blend":true"#;
     let mut rows = [
@@ -824,6 +844,11 @@ fn an_offer_that_looks_too_good_to_be_true_is_left_alone() {
     // Even odds at a price of 3 promise a gain of 50%.
     assert_eq!(bets(r#","max_edge":0.5"#), (1., 1.));
     assert_eq!(bets(r#","max_edge":0.49"#), (0., 0.));
+    // A price of 2.1 promises exactly 5%, which lies inside both limits.
+    let rows = [rows[0].replace("odds_home\":3", "odds_home\":2.1")];
+    let root = report(&rows, r#""min_edge":0.05,"max_edge":0.05"#);
+    close(number(obj(&root, "overall"), "bets"), 1.);
+    let rows = [game(1, "01-01T12:00", "home")];
     assert!(!invoke(&rows, r#""min_edge":0.1,"max_edge":0.05"#)
         .status
         .success());
@@ -854,6 +879,8 @@ fn one_day_of_bets_gets_no_interval() {
     ];
     let root = report(&rows, r#""report_blend":true"#);
     let s = obj(&root, "overall");
+    close(number(obj(s, "flat"), "bets"), 2.);
+    close(number(obj(s, "flat"), "days"), 1.);
     assert_eq!(obj(s, "flat")["roi_ci95"], JsonValue::Null);
     let paired = obj(obj(s, "comparisons"), "blend_vs_market");
     assert_eq!(paired["ci95"], JsonValue::Null);

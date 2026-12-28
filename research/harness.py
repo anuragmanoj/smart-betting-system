@@ -106,12 +106,13 @@ def pool(own: Probs, other: Probs, a: float, b: float) -> Probs:
     return tuple(w / sum(weights) for w in weights)
 
 
-def fit_pool(rows: list[tuple[int, Probs, Probs]], a: float, b: float, *, free_a: bool = True) -> tuple[float, float]:
+def fit_pool(rows: list[tuple[int, Probs, Probs]], *, free_a: bool = True) -> tuple[float, float]:
     """Best a and b for past games (outcome, model, market), pulled towards 0 and 1.
 
     PULL equals a prior spread of 0.05 on each weight: a closing market is nearly
     right, so a larger correction needs thousands of games behind it.
     """
+    a, b = 0.0, 1.0
     for _ in range(20):
         gradient, hessian = [PULL * a, PULL * (b - 1)], [PULL, 0.0, PULL]
         for outcome, own, other in rows:
@@ -156,8 +157,8 @@ def blend(rows: list[tuple[Game, Probs]], lag_hours: float = 0) -> list[tuple[Ga
             while waiting and waiting[0][0] <= period * REFIT:
                 past.append(heapq.heappop(waiting)[2])
             if len(past) >= MIN_PAST:
-                weights = fit_pool(past, *weights)
-                alone = fit_pool(past, *alone, free_a=False)
+                weights = fit_pool(past)
+                alone = fit_pool(past, free_a=False)
         ready = available(game, lag_hours * 3600)
         heapq.heappush(waiting, (ready, len(result), (OUTCOMES.index(game["result"]), own, other)))
         result.append((game, own, other, pool(own, other, *alone), pool(own, other, *weights)))

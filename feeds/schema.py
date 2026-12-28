@@ -359,27 +359,33 @@ def validate_game(game: dict[str, Any]) -> None:
                 raise ValueError(f"Field {name!r} must be decimal odds > 1 when present, got {od!r}")
 
 
-def drop_repeats(games: list[dict[str, Any]], *, again_within: int = 0) -> list[dict[str, Any]]:
+def drop_repeats(games: list[dict[str, Any]], events: dict[str, str] | None = None) -> list[dict[str, Any]]:
     """Keep one row when a source lists a meeting twice. Only for sports where the
     same two sides cannot meet twice in a day.
 
-    On one day, a row with a start time wins, then the lowest event id. A row up to
-    `again_within` days later is a repeat only if it also has the very same score.
+    On one day, a finished row wins, then one with a start time, then the lowest event
+    id. `events` names the tournament of each event id. A match moved to the next day
+    can stay listed on its old date, which would give the result away a day early. So
+    of two meetings on following days at one tournament, only the later row counts.
+    The score plays no part, or the outcome would decide which games count.
     """
 
-    def score(game: dict[str, Any]) -> set[tuple[Any, ...]] | None:
-        sides = {(game[s], game[f"{s}_score"], game.get(f"{s}_games")) for s in ("home", "away")}
-        return sides if game["result"] else None
+    def day(game: dict[str, Any]) -> int:
+        return dt.date.fromisoformat(game["local_date"]).toordinal()
+
+    def order(game: dict[str, Any]) -> tuple[int, bool, bool, str]:
+        return -day(game), game["result"] is None, game.get("time_known") is False, game["event_id"]
 
     kept: list[dict[str, Any]] = []
-    latest: dict[frozenset[str], dict[str, Any]] = {}
-    for game in sorted(games, key=lambda g: (g["local_date"], g.get("time_known") is False, g["event_id"])):
+    following: dict[frozenset[str], dict[str, Any]] = {}
+    for game in sorted(games, key=order):
         pair = frozenset((game["home"], game["away"]))
-        if before := latest.get(pair):
-            gap = dt.date.fromisoformat(game["local_date"]) - dt.date.fromisoformat(before["local_date"])
-            if gap.days == 0 or gap.days <= again_within and score(game) and score(game) == score(before):
+        after = following.get(pair)
+        following[pair] = game
+        if after:
+            gap = day(after) - day(game)
+            if gap == 0 or gap == 1 and events and events[after["event_id"]] == events[game["event_id"]]:
                 continue
-        latest[pair] = game
         kept.append(game)
     return kept
 

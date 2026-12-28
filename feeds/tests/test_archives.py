@@ -158,21 +158,32 @@ class TennisArchiveTests(unittest.TestCase):
             self.assertIsNone(game["result"], winner)
             self.assertNotIn("home_games", game)
             self.assertIsNotNone(game["odds_home"])
+        blank = "9;2024-02-01 14:00:00;Cup;5;Main tour;atp;dur;Ana A;;Bea B;2;1.5;2.7;1.4;3.1;;6-4 6-4"
+        self.assertIsNone(parse_valuebetennis([self.HEADER, blank])[0]["result"])
 
     def test_a_row_without_two_players_is_skipped(self) -> None:
         row = "9;2024-02-01 14:00:00;Cup;5;Main tour;atp;dur;Unknown Player;1;Unknown Player;1;;;;;;"
         self.assertEqual(parse_valuebetennis([self.HEADER, row]), [])
 
-    def test_a_match_listed_twice_keeps_the_row_with_a_start_time(self) -> None:
-        row = "2024-02-01 {};Cup;5;Main tour;atp;dur;{};1.5;2.7;1.4;3.1;1;6-4 6-4"
-        first, second = "Ana A;1;Bea B;2", "Bea B;2;Ana A;1"
-        rows = ["8;" + row.format("00:00:00", first), "9;" + row.format("14:00:00", second)]
-        self.assertEqual([g["event_id"] for g in parse_valuebetennis([self.HEADER, *rows])], ["9"])
+    def _kept(self, *rows: tuple[int, str, int, str]) -> list[str]:
+        """Event ids left from rows of (day, clock, tournament, score) between two players."""
+        text = "{};2024-02-0{} {};Cup;{};Main tour;atp;dur;{};1.5;2.7;1.4;3.1;1;{}"
+        sides = "Ana A;1;Bea B;2", "Bea B;2;Ana A;1"
+        lines = [text.format(i, *row[:3], sides[i % 2], row[3]) for i, row in enumerate(rows)]
+        return [g["event_id"] for g in parse_valuebetennis([self.HEADER, *lines])]
 
-    def test_the_same_score_days_later_is_a_repeat_and_another_score_a_rematch(self) -> None:
-        row = "2024-02-0{} 14:00:00;Cup;5;Main tour;atp;dur;Ana A;1;Bea B;2;1.5;2.7;1.4;3.1;1;{}"
-        rows = [f"{i};" + row.format(*r) for i, r in enumerate(((1, "6-4 6-4"), (3, "6-4 6-4"), (4, "6-4 6-3")))]
-        self.assertEqual([g["event_id"] for g in parse_valuebetennis([self.HEADER, *rows])], ["0", "2"])
+    def test_a_match_listed_twice_on_one_day_keeps_the_better_row(self) -> None:
+        date_only = (1, "00:00:00", 5, "6-4 6-4")
+        self.assertEqual(self._kept(date_only, (1, "14:00:00", 6, "6-4 6-4")), ["1"])
+        self.assertEqual(self._kept(date_only, (1, "14:00:00", 6, "w/o")), ["0"])
+
+    def test_a_match_moved_to_the_next_day_counts_once_whatever_the_score(self) -> None:
+        noon = "12:00:00"
+        for score in ("6-4 6-4", "6-4 6-3", "w/o"):
+            self.assertEqual(self._kept((1, noon, 5, "6-4 6-4"), (2, noon, 5, score)), ["1"], score)
+            # Another tournament, or two days later: they met again.
+            self.assertEqual(self._kept((1, noon, 5, "6-4 6-4"), (2, noon, 6, score)), ["0", "1"], score)
+            self.assertEqual(self._kept((1, noon, 5, "6-4 6-4"), (3, noon, 5, score)), ["0", "1"], score)
 
     def test_suspect_closing_prices_are_dropped_unless_asked_for(self) -> None:
         for change in ({"clock": "00:00:00"}, {"closing": "1.02;32.0"}):

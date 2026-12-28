@@ -263,6 +263,10 @@ impl Daily {
         self.sum += value;
     }
 
+    pub fn days(&self) -> u64 {
+        self.blocks.len() as u64
+    }
+
     pub fn mean(&self) -> Option<f64> {
         (self.count > 0).then(|| self.sum / self.count as f64)
     }

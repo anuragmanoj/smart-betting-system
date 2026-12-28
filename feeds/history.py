@@ -77,10 +77,10 @@ def join(
 ) -> tuple[list[dict[str, Any]], int]:
     """Combine priced rows with a results source that covers the same games.
 
-    A game is the same one when both teams have the same scores, or with
-    by="winner" the same winner, no more than a day apart. A single meeting on the
-    same date also counts when only the scores differ. The outcome only
-    identifies the game: the facts copied onto the priced row (start time, stage,
+    A game is the same one when both teams have the same scores on the same date. The
+    only meeting of a date also counts when just the scores differ. With by="winner"
+    the winner stands in for the scores, and the dates may be a day apart, because
+    cricket sources use different time zones. The outcome only identifies the game: the facts copied onto the priced row (start time, stage,
     venue, named starters) were all known before it started. Results without a
     price are kept, so ratings still see every game.
 
@@ -110,13 +110,15 @@ def join(
         return game["local_date"], frozenset((game["home"], game["away"]))
 
     partners: dict[str, dict[str, Any]] = {}
+    for apart in (0,) if by == "score" else (0, 1):
+        for game in sorted(priced, key=order):
+            other = next((g for g in unused[key(game)] if abs(day(g) - day(game)) == apart), None)
+            if other and game["result"] is not None and game["event_id"] not in partners:
+                partners[game["event_id"]] = other
+                unused[key(game)].remove(other)
     alone = collections.defaultdict(list)
-    for game in sorted(priced, key=order):
-        near = [g for g in unused[key(game)] if abs(day(g) - day(game)) <= 1]
-        if near and game["result"] is not None:
-            partners[game["event_id"]] = other = min(near, key=lambda g: abs(day(g) - day(game)))
-            unused[key(game)].remove(other)
-        else:
+    for game in priced:
+        if game["event_id"] not in partners:
             alone[meeting(game)].append(game)
     matched = len(partners)
 

@@ -78,10 +78,11 @@ fn config(value: Option<&Value>) -> Result<Config, JsonError> {
                 cfg.extended = true;
             }
             "result_lag_hours" => {
-                cfg.lag = v.as_f64()? * 3600.;
-                if !cfg.lag.is_finite() || cfg.lag < 0. {
-                    return Err(JsonError("invalid result_lag_hours".into()));
+                let hours = v.as_f64()?;
+                if !(0.0..=8784.0).contains(&hours) {
+                    return Err(JsonError("result_lag_hours must be in [0, 8784]".into()));
                 }
+                cfg.lag = hours * 3600.;
                 cfg.extended = true;
             }
             "bet_with" => {
@@ -500,6 +501,7 @@ fn summary(s: &Summary, cfg: &Config, weights: Option<[f64; 2]>) -> Value {
             "flat".into(),
             object([
                 ("bets", Value::UInt(s.flat.count)),
+                ("days", Value::UInt(s.flat.days())),
                 ("roi", s.flat.mean().map_or(Value::Null, Value::Number)),
                 ("roi_ci95", interval(s.flat.interval(seed))),
             ]),
@@ -510,6 +512,7 @@ fn summary(s: &Summary, cfg: &Config, weights: Option<[f64; 2]>) -> Value {
             "closing_value".into(),
             object([
                 ("count", Value::UInt(s.closing.count)),
+                ("days", Value::UInt(s.closing.days())),
                 ("mean", s.closing.mean().map_or(Value::Null, Value::Number)),
                 ("ci95", interval(s.closing.interval(seed))),
             ]),

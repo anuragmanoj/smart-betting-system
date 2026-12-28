@@ -40,7 +40,7 @@ OPENING = {f"opening, {hours} h": {"bet_at": "open", "result_lag_hours": hours} 
 MAIN_OPENING = "opening, 36 h"
 SAMPLES = 4000
 MIN_DAYS = 20  # Fewer days say too little about how much a mean can move.
-SUSPECT = 3.0  # Ratings and price differ by a factor of 20 in the odds.
+SUSPECT = math.log(20)  # Ratings and price differ by a factor of 20 in the odds.
 Row = tuple[dict[str, Any], dict[str, Any]]
 
 
@@ -57,12 +57,12 @@ def resample(days: list[str], values: list[float]) -> dict[str, Any]:
         picks = rng.choices(totals, k=len(totals))
         means.append(sum(t for t, _ in picks) / sum(n for _, n in picks))
     means.sort()
-    below = sum(m <= 0 for m in means)
+    tail = min(sum(m <= 0 for m in means), sum(m >= 0 for m in means))
     return {
         "count": len(values),
         "mean": sum(values) / len(values),
         "ci95": [means[SAMPLES // 40], means[-1 - SAMPLES // 40]],
-        "p": min(1.0, 2 * (min(below, SAMPLES - below) + 1) / (SAMPLES + 1)),
+        "p": min(1.0, 2 * (tail + 1) / (SAMPLES + 1)),
     }
 
 
@@ -108,7 +108,7 @@ def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
         if "blend" in p and game.get("odds_kind") != "fair":
             side = max(("home", "away"), key=lambda s: p["blend"][s] * game[f"open_{s}"])
             price = game[f"open_{side}"]
-            if RULES["min_edge"] <= p["blend"][side] * price - 1 <= RULES["max_edge"]:
+            if 1 + RULES["min_edge"] <= p["blend"][side] * price <= 1 + RULES["max_edge"]:
                 bets.append((game["start_utc"][:10], price - 1 if game["result"] == side else -1.0))
     return bets
 
@@ -134,8 +134,11 @@ def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
 
     def bets(summary: dict[str, Any]) -> dict[str, Any]:
         bank = {k: summary[k] for k in ("bets", "profit", "roi", "max_drawdown")}
-        flat = summary["flat"] | ({"roi_ci95": None} if summary["flat"]["bets"] < MIN_DAYS else {})
-        return {"flat": flat, "bank": bank, "closing_value": summary.get("closing_value")}
+        parts = {name: summary[name] for name in ("flat", "closing_value") if name in summary}
+        for part in parts.values():
+            if part["days"] < MIN_DAYS:
+                part |= {k: None for k in ("roi_ci95", "ci95") if k in part}
+        return parts | {"bank": bank}
 
     def view(summary: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
         priced = [r for r in rows if "blend" in r[1]]

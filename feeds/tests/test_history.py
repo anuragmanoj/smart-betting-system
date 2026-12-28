@@ -102,6 +102,17 @@ class HistoryJoinTests(unittest.TestCase):
         ((row,), matched) = join([_row("pinnacle", "a", 5, 2)], [_row("retrosheet", "x", 1, 2)])
         self.assertEqual((matched, row["source"]), (0, "retrosheet"))
 
+    def test_the_same_score_on_the_next_day_is_another_game(self) -> None:
+        priced = [_row("pinnacle", "a", 5, 2)]
+        results = [
+            _row("retrosheet", "x", 6, 2, home_lead="today"),
+            _row("retrosheet", "y", 5, 2, home_lead="tomorrow", start="2025-05-02T17:00:00Z", local_date="2025-05-02"),
+        ]
+        rows, matched = join(priced, results)
+        self.assertEqual((len(rows), matched, rows[0]["home_lead"]), (2, 1, "today"))
+        self.assertEqual(join(priced, results[1:])[1], 0)
+        self.assertEqual(join(priced, results[1:], by="winner")[1], 1)
+
     def test_one_result_is_never_used_twice(self) -> None:
         priced = [_row("pinnacle", "a", 5, 2), _row("pinnacle", "b", 5, 2)]
         self.assertEqual(join(priced, [_row("retrosheet", "x", 5, 2)])[1], 1)

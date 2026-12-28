@@ -222,7 +222,7 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
     price moved more than 20 points from the opening, because a few of those were
     recorded after play had begun. The rule never looks at who won.
     """
-    games = []
+    games, tournaments = [], {}
     for row in csv.DictReader(lines, delimiter=";"):
         level = _TENNIS_LEVELS.get(row["categorie"])
         first, second = row["joueur1"].strip(), row["joueur2"].strip()
@@ -231,7 +231,7 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
         day, clock = row["date"][:10], row["date"][11:]
         time_known = clock not in ("", "00:00:00")
         # Exactly one of the two players must be the winner.
-        winner = [row["vainqueur_id"] == row[f"joueur{n}_id"] for n in (1, 2)]
+        winner = [row["vainqueur_id"] == row[f"joueur{n}_id"] != "" for n in (1, 2)]
         first_won = winner[0]
         # The score is written from the winner's side.
         sets = [(int(a), int(b)) for a, b in _SET.findall(row["score"])]
@@ -274,6 +274,7 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
         if result is None:
             home_sets = away_sets = None
         tour = row["genre"].upper()
+        tournaments[row["match_id"]] = row["tournoi_id"]
         games.append(
             make_game(
                 sport="tennis",
@@ -302,7 +303,7 @@ def parse_valuebetennis(lines: Iterable[str], *, keep_suspect_prices: bool = Fal
                 },
             )
         )
-    return sort_and_validate_games(drop_repeats(games, again_within=4))
+    return sort_and_validate_games(drop_repeats(games, tournaments))
 
 
 def fetch_valuebetennis(client: HttpClient, sport: str, seasons: set[int]) -> list[Game]:

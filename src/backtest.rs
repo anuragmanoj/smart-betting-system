@@ -164,18 +164,19 @@ impl Market {
         cfg: &Config,
     ) -> Result<Option<(usize, f64, f64)>, DomainError> {
         let mut best = None;
-        let mut best_edge = 0.;
+        let mut best_return = 1.;
         for (i, prob) in p.as_array().into_iter().enumerate() {
             if let Some(price) = self.prices[i] {
-                let edge = prob * price - 1.;
-                if edge >= cfg.min_edge && edge > best_edge {
+                // One unit staked is expected to return this much.
+                let expected = prob * price;
+                if expected >= 1. + cfg.min_edge && expected > best_return {
                     let fraction = kelly_fraction_single(prob, price, &cfg.sim)?;
                     best = Some((i, price, fraction));
-                    best_edge = edge;
+                    best_return = expected;
                 }
             }
         }
-        Ok(best.filter(|_| best_edge <= cfg.max_edge))
+        Ok(best.filter(|_| best_return <= 1. + cfg.max_edge))
     }
 }
 

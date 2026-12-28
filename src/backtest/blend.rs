@@ -38,7 +38,9 @@ impl Logs {
     }
 }
 
-fn fit(past: &[(Logs, usize)], [mut a, mut b]: [f64; 2], free_a: bool) -> [f64; 2] {
+fn fit(past: &[(Logs, usize)], free_a: bool) -> [f64; 2] {
+    // Always from the original market, so earlier refits leave no trace in this one.
+    let (mut a, mut b) = (0., 1.);
     for _ in 0..20 {
         // The penalty pulls the two weights toward the original market.
         let (mut ga, mut gb) = (PULL * a, PULL * (b - 1.));
@@ -110,8 +112,8 @@ impl Blend {
                 self.past.push(row);
             }
             if self.past.len() >= MIN_PAST {
-                self.weights = fit(&self.past, self.weights, true);
-                self.alone = fit(&self.past, self.alone, false);
+                self.weights = fit(&self.past, true);
+                self.alone = fit(&self.past, false);
             }
         }
         let row = Logs::new(own, market);

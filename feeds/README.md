@@ -58,6 +58,12 @@ Optional facts, present only when a source has them:
 - Known afterwards: `home_games`, `away_games` (tennis)
 - Extra prices: `open_home`, `open_draw`, `open_away`, `best_home`, `best_draw`, `best_away`
 
+Which rows count:
+
+- A void game, such as a walkover, keeps its row with a null result. Nobody knows beforehand that a game will be void.
+- Where two sides cannot meet twice in a day, a meeting listed twice on one date counts once. A tennis match moved to the next day at the same tournament counts only on its new date.
+- Two sources are joined by date, teams and final score, which tells the games of a doubleheader apart. If they name different winners, the game stays without a price.
+
 `feeds.history` joins priced seasons to older results and gives each franchise one name across moves. `research.datasets` uses it to build the test files.
 
 ## News Format & Pre-Game Helper
