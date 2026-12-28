@@ -19,5 +19,6 @@ pub use domain::{
 };
 pub use json_io::{
     parse_json, JsonError, JsonValue, MAX_DECODE_ITEMS, MAX_JSON_BYTES, MAX_JSON_DEPTH,
+    MAX_JSON_NODES,
 };
 pub use kelly::{DevigMethod, SimEvent, SimStep, SimSummary};

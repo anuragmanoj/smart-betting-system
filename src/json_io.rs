@@ -6,7 +6,7 @@ use std::fmt;
 use crate::dixon_coles::{FitConfig, FitResult};
 use crate::domain::{
     DixonColesParams, DomainError, ExecutionMode, Fixture, MarketOdds, Match, Outcome,
-    OutcomeProbs, SimConfig, TeamId,
+    OutcomeProbs, SimConfig, TeamId, MAX_TEAMS,
 };
 use crate::kelly::{DevigMethod, SimEvent, SimSummary};
 
@@ -15,6 +15,9 @@ pub const MAX_JSON_DEPTH: usize = 64;
 
 /// Maximum permitted raw JSON payload size in bytes (32 MiB).
 pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
+
+/// Maximum permitted total JSON value nodes allocated during a single parse.
+pub const MAX_JSON_NODES: usize = 1_500_000;
 
 /// Maximum permitted item count for decoded match, fixture, and simulation event arrays.
 pub const MAX_DECODE_ITEMS: usize = 100_000;
@@ -178,6 +181,7 @@ pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        nodes: 0,
     };
     parser.skip_ws();
     let val = parser.parse_value(0)?;
@@ -194,6 +198,7 @@ pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -227,6 +232,12 @@ impl<'a> Parser<'a> {
     fn parse_value(&mut self, depth: usize) -> Result<JsonValue, JsonError> {
         if depth > MAX_JSON_DEPTH {
             return Err(JsonError("maximum nesting depth exceeded".to_owned()));
+        }
+        self.nodes += 1;
+        if self.nodes > MAX_JSON_NODES {
+            return Err(JsonError(format!(
+                "JSON node count exceeds safety limit of {MAX_JSON_NODES}"
+            )));
         }
         self.skip_ws();
         match self.peek() {
@@ -549,13 +560,18 @@ pub fn decode_fit_config(val: Option<&JsonValue>) -> Result<FitConfig, JsonError
 /// Decode fitted Dixon-Coles parameters from a JSON object.
 pub fn decode_params(val: &JsonValue) -> Result<DixonColesParams, JsonError> {
     let obj = val.as_object()?;
-    let attack = req(obj, "attack")?
-        .as_array()?
+    let attack_arr = req(obj, "attack")?.as_array()?;
+    let defense_arr = req(obj, "defense")?.as_array()?;
+    if attack_arr.len() > MAX_TEAMS || defense_arr.len() > MAX_TEAMS {
+        return Err(JsonError(format!(
+            "team parameter vectors exceed safety cap MAX_TEAMS ({MAX_TEAMS})"
+        )));
+    }
+    let attack = attack_arr
         .iter()
         .map(JsonValue::as_f64)
         .collect::<Result<Vec<_>, _>>()?;
-    let defense = req(obj, "defense")?
-        .as_array()?
+    let defense = defense_arr
         .iter()
         .map(JsonValue::as_f64)
         .collect::<Result<Vec<_>, _>>()?;

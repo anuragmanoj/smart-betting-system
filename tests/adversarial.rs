@@ -12,7 +12,8 @@ use smart_betting_system::domain::{
     TeamId, MAX_ALLOWED_STAKE_PCT,
 };
 use smart_betting_system::json_io::{
-    decode_fixtures, parse_json, JsonValue, MAX_DECODE_ITEMS, MAX_JSON_DEPTH,
+    decode_fixtures, decode_params, parse_json, JsonValue, MAX_DECODE_ITEMS, MAX_JSON_DEPTH,
+    MAX_JSON_NODES,
 };
 use smart_betting_system::kelly::{devig_shin, simulate_bankroll, DevigMethod, SimEvent};
 
@@ -97,6 +98,32 @@ fn rejects_deep_json_nesting_and_oversized_bounds() {
 
     let oversized_fixtures = JsonValue::Array(vec![JsonValue::Null; MAX_DECODE_ITEMS + 1]);
     assert!(decode_fixtures(&oversized_fixtures).is_err());
+
+    // Pre-decode team cap rejection for 1,025-team params JSON.
+    let mut team_map = std::collections::BTreeMap::new();
+    team_map.insert(
+        "attack".to_owned(),
+        JsonValue::Array(vec![JsonValue::Number(0.0); MAX_TEAMS + 1]),
+    );
+    team_map.insert(
+        "defense".to_owned(),
+        JsonValue::Array(vec![JsonValue::Number(0.0); MAX_TEAMS + 1]),
+    );
+    team_map.insert("home_adv".to_owned(), JsonValue::Number(0.0));
+    team_map.insert("rho".to_owned(), JsonValue::Number(0.0));
+    assert!(decode_params(&JsonValue::Object(team_map)).is_err());
+
+    // Cumulative JSON node budget stops compact array allocation bombs during parse.
+    let mut compact_bomb = String::with_capacity(MAX_JSON_NODES * 2 + 4);
+    compact_bomb.push('[');
+    for i in 0..MAX_JSON_NODES {
+        if i > 0 {
+            compact_bomb.push(',');
+        }
+        compact_bomb.push('0');
+    }
+    compact_bomb.push(']');
+    assert!(parse_json(&compact_bomb).is_err());
 }
 
 #[test]
