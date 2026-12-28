@@ -8,6 +8,9 @@ pub const MAX_ALLOWED_STAKE_PCT: f64 = 0.25;
 /// Strict open-interval bound on Dixon-Coles low-score correlation parameter `rho`.
 pub const MAX_RHO_ABS: f64 = 0.99;
 
+/// Safe upper bound on indexed team count to prevent accidental OOM.
+pub const MAX_TEAMS: usize = 1024;
+
 /// Identifier for a team indexed within a league model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct TeamId(pub u32);
@@ -323,6 +326,11 @@ impl DixonColesParams {
                 "attack and defense vectors must be non-empty and equal length",
             ));
         }
+        if self.attack.len() > MAX_TEAMS {
+            return Err(DomainError::InvalidParams(
+                "team count exceeds safety cap MAX_TEAMS",
+            ));
+        }
         if self.attack.iter().any(|v| !v.is_finite()) || self.defense.iter().any(|v| !v.is_finite())
         {
             return Err(DomainError::InvalidParams(
@@ -385,7 +393,12 @@ impl SimConfig {
             return Err(DomainError::InvalidBankroll(bankroll));
         }
         let max_stake = bankroll * self.max_stake_pct;
-        if !stake.is_finite() || stake < 0.0 || stake > max_stake + 1e-12 {
+        let limit = if bankroll == 0.0 {
+            0.0
+        } else {
+            max_stake * (1.0 + 1e-12)
+        };
+        if !stake.is_finite() || stake < 0.0 || stake > limit {
             return Err(DomainError::InvalidStake(stake));
         }
         Ok(())
