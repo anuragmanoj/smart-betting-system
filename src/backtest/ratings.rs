@@ -156,15 +156,17 @@ impl Model {
         (margin, variance + s.noise_variance)
     }
 
+    /// How much a playoff game or a best-of-five match stretches the expected margin.
+    fn stretch(&self, row: &Row) -> f64 {
+        let s = &self.settings;
+        let playoff = if row.playoff { s.playoff_scale } else { 1. };
+        playoff * if row.atp_slam { s.slam_scale } else { 1. }
+    }
+
     pub fn predict(&self, row: &Row) -> OutcomeProbs {
         let (mut margin, variance) = self.expected(row, |_, _, _| {});
         let s = &self.settings;
-        if row.playoff {
-            margin *= s.playoff_scale;
-        }
-        if row.atp_slam {
-            margin *= s.slam_scale;
-        }
+        margin *= self.stretch(row);
         let spread = variance.sqrt();
         let chance = |x: f64| 1. / (1. + (-std::f64::consts::PI / 3_f64.sqrt() * x).exp());
         let home = chance((margin - s.draw_band) / spread);
@@ -184,43 +186,28 @@ impl Model {
         // Recompute at settlement: earlier updates in this group may have changed a strength.
         let mut parts = [(0, 0., Strength::default()); 8];
         let mut count = 0;
-        let (margin, _) = self.expected(row, |id, sign, part| {
+        let (margin, variance) = self.expected(row, |id, sign, part| {
             parts[count] = (id, sign, part);
             count += 1;
         });
-        let won = 1. - result.index() as f64;
-        let observed = row
-            .margin
-            .abs()
-            .powf(self.settings.power)
-            .copysign(row.margin)
-            + self.settings.win_bonus * won;
+        let stretch = self.stretch(row);
         let s = &self.settings;
-        let parts = &mut parts[..count];
-        let sum = |parts: &[(usize, f64, Strength)]| {
-            parts
-                .iter()
-                .fold((0., 0.), |(mean, variance), (_, sign, part)| {
-                    (mean + sign * part.mean, variance + part.variance)
-                })
-        };
-        let rest = margin - sum(parts).0;
-        // The closing price sums up more than one result can show, so learn from it first.
-        let price = row.price.filter(|_| s.price.0 > 0.).map(|z| {
-            (
-                z * s.price.1 * s.noise_variance.sqrt(),
-                s.price.0 * s.price.0,
-            )
-        });
-        for (seen, noise) in price.into_iter().chain([(observed, s.noise_variance)]) {
-            let (mean, spread) = sum(parts);
-            let surprise = (seen - rest - mean) / (spread + noise);
-            for (_, sign, part) in parts.iter_mut() {
-                part.mean += *sign * part.variance * surprise;
-                part.variance -= part.variance * part.variance / (spread + noise);
-            }
+        let won = 1. - result.index() as f64;
+        let mut seen = row.margin.abs().powf(s.power).copysign(row.margin) + s.win_bonus * won;
+        let mut noise = s.noise_variance;
+        if let Some(price) = row.price.filter(|_| s.price.0 > 0.) {
+            // The result and the closing price are two looks at one margin: weigh them
+            // by how sure each is, then learn from both at once.
+            let quoted = price * s.price.1 * s.noise_variance.sqrt() / stretch;
+            let doubt = s.price.0 * s.price.0;
+            seen = (seen * doubt + quoted * noise) / (doubt + noise);
+            noise = doubt * noise / (doubt + noise);
         }
-        for &mut (id, _, part) in parts {
+        let total = variance - s.noise_variance + noise;
+        let surprise = (seen - margin) / total;
+        for &(id, sign, mut part) in &parts[..count] {
+            part.mean += sign * part.variance * surprise;
+            part.variance -= part.variance * part.variance / total;
             self.state[id] = Some(part);
         }
         for id in row.teams {

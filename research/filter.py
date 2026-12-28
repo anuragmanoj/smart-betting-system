@@ -4,8 +4,8 @@ Each side of a game is a sum of strengths: the team, its named starter, the
 player on this surface, the league's home advantage and so on. A strength has a
 mean and a variance, both in units of the (compressed) score margin. The less we
 know about a strength, the more a result moves it. The closing price of a finished
-game is a second look at the same margin, usually a sharper one. Between games a strength
-becomes less certain, and after a long break it also slides back to its start.
+game is a second look at the same margin, usually a sharper one. Between games a
+strength becomes less certain, and after a long break it also slides back to its start.
 """
 from __future__ import annotations
 
@@ -108,12 +108,15 @@ class Model:
     def _day(game: Game) -> int:
         return dt.date.fromisoformat(game.get("local_date", game["start_utc"][:10])).toordinal()
 
+    def _stretch(self, game: Game) -> float:
+        """How much a playoff game or a best-of-five match stretches the expected margin."""
+        playoff = self.playoff_scale if game.get("stage") == "playoff" else 1.0
+        slam = game.get("level") == "grand_slam" and game["league"].startswith("ATP")
+        return playoff * (self.slam_scale if slam else 1.0)
+
     def predict(self, game: Game) -> tuple[float, float, float]:
         _, margin, variance = self._expected(game, self._day(game))
-        if game.get("stage") == "playoff":
-            margin *= self.playoff_scale
-        if game.get("level") == "grand_slam" and game["league"].startswith("ATP"):
-            margin *= self.slam_scale
+        margin *= self._stretch(game)
         spread = math.sqrt(variance)
         home = chance((margin - self.draw_band) / spread)
         away = chance((-margin - self.draw_band) / spread)
@@ -132,37 +135,24 @@ class Model:
 
     def update(self, game: Game) -> None:
         day = self._day(game)
-        now, margin, _ = self._expected(game, day)
-        rest = margin - sum(sign * mean for sign, _, mean, _, _ in now)
-        seen = [(self._observed(game), self.noise)]
-        spread, scale = self.price
-        if spread and game.get("closing"):
+        now, margin, variance = self._expected(game, day)
+        seen, noise = self._observed(game), self.noise * self.noise
+        doubt, scale = self.price[0] * self.price[0], self.price[1]
+        if doubt and game.get("closing"):
+            # The result and the closing price are two looks at one margin: weigh them
+            # by how sure each is, then learn from both at once.
             home, _, away = game["closing"]
             gap = math.log(home / (1 - home)) - math.log(away / (1 - away))
-            # Learn from the price first: it sums up more than one result can show.
-            seen.insert(0, (gap * math.sqrt(3) / (2 * math.pi) * scale * self.noise, spread))
-        for observed, noise in seen:
-            total = sum(own for _, _, _, own, _ in now) + noise * noise
-            surprise = (observed - rest - sum(sign * mean for sign, _, mean, _, _ in now)) / total
-            now = [(sign, key, mean + sign * own * surprise, own - own * own / total, start)
-                   for sign, key, mean, own, start in now]
-        for _, key, mean, own, start in now:
-            self.state[key] = [mean, own, day, start]
+            quoted = gap * math.sqrt(3) / (2 * math.pi) * scale * self.noise / self._stretch(game)
+            seen = (seen * doubt + quoted * noise) / (doubt + noise)
+            noise = doubt * noise / (doubt + noise)
+        total = variance - self.noise * self.noise + noise
+        surprise = (seen - margin) / total
+        for sign, key, mean, own, start in now:
+            self.state[key] = [mean + sign * own * surprise, own - own * own / total, day, start]
         pool = game.get("pool", game["league"])
         for side in ("home", "away"):
             who = (pool, game[side])
             self.last_played[who] = day
             self.recent[who] = (self._recent(who, day) + 1, day)
 
-
-# Rough starting settings, before any tuning.
-START: dict[str, dict[str, Any]] = {
-    "american_football": dict(noise=12.5, team=(6.0, 0.02, 0.6), home=2.5, lead=(4.0, 0.002, 0.95), break_days=100),
-    "basketball": dict(noise=11.5, team=(5.0, 0.03, 0.7), home=3.0, tired=1.5),
-    "ice_hockey": dict(noise=2.3, team=(0.4, 0.0003, 0.7), home=0.25, tired=0.2),
-    "baseball": dict(noise=4.3, team=(0.6, 0.0005, 0.6), home=0.15, lead=(0.7, 0.0005, 0.9)),
-    "soccer": dict(noise=1.55, team=(0.5, 0.0003, 0.8), home=0.4, draw_band=0.5, tier_gap=0.4, break_days=45),
-    "tennis": dict(noise=0.75, team=(0.45, 0.0002, 1.0), surface=(0.15, 0.0001, 1.0), win_bonus=0.4, slam_scale=1.2,
-                   level_start={"challenger": -0.3, "itf": -0.7}, break_days=400),
-    "cricket": dict(noise=60.0, team=(25.0, 0.05, 0.8), home=8.0, break_days=120),
-}

@@ -1,4 +1,5 @@
 //! Exercise the real CLI with shared-format fixtures and hand-computed settlements.
+use smart_betting_system::backtest::{starting_settings, Sport, Training};
 use smart_betting_system::{parse_json, JsonValue};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -36,6 +37,20 @@ fn report(games: &[String], config: &str) -> Object {
         panic!("expected a report")
     };
     root
+}
+
+/// The rough tennis settings plus `changes`, so tuning the built-in ones moves no test.
+fn rough(changes: &str) -> String {
+    let fields = |text: &str| match parse_json(text).unwrap() {
+        JsonValue::Object(fields) => fields,
+        _ => panic!("expected settings"),
+    };
+    let mut all = fields(r#"{"price":[0,1],"activity":[0,45]}"#);
+    let start = starting_settings(Sport::Tennis).into_iter();
+    all.extend(start.map(|(name, value)| (name.to_owned(), value)));
+    all.extend(fields(&format!("{{{changes}}}")));
+    let all = JsonValue::Object(all).to_json_string().unwrap();
+    format!(r#","model":"ratings","ratings":{{"tennis":{all}}}"#)
 }
 
 fn game(id: usize, start: &str, result: &str) -> String {
@@ -401,21 +416,21 @@ fn lag_hides_a_result_until_the_exact_release_time() {
         game(2, "01-01T17:29", "away"),
         game(3, "01-01T17:30", "home"),
     ];
-    let p = homes(&rows, r#","model":"ratings","result_lag_hours":5.5"#);
+    let p = homes(&rows, &format!(r#"{},"result_lag_hours":5.5"#, rough("")));
     assert_eq!(&p[..2], &[0.5, 0.5]);
     assert!(p[2] > 0.5);
     let unknown = [
         with_fields(game(1, "01-01T00:00", "home"), r#""time_known":false"#),
         game(2, "01-02T00:00", "away"),
     ];
-    assert!(homes(&unknown, r#","model":"ratings","result_lag_hours":48"#)[1] > 0.5);
+    assert!(homes(&unknown, &format!(r#"{},"result_lag_hours":48"#, rough("")))[1] > 0.5);
 }
 
 #[test]
 fn starter_surface_and_home_strengths_follow_their_own_keys() {
     // A zero team spread isolates the three optional contributions.
     let cfg = r#","model":"ratings","ratings":{
-        "tennis":{"team":[0,0,1],"lead":[1,0,1],"surface":[1,0,1],"win_bonus":1},
+        "tennis":{"team":[0,0,1],"lead":[1,0,1],"surface":[1,0,1],"win_bonus":1,"price":[0,1],"activity":[0,45]},
         "cricket":{"team":[0,0,1],"team_home":[1,0,1],"home":0,"win_bonus":1}
     }"#;
     let first = game(1, "01-01T12:00", "home");
@@ -479,8 +494,10 @@ fn blend_refits_only_on_earlier_utc_days_including_before_score_from() {
         r#""level":"itf""#,
     ));
     rows.push(tour(204, "01-01T12:00", "home").replace("tennis", "cricket"));
-    let cfg = r#""model":"ratings","report_blend":true,"levels":["tour"],"score_from":"2024-01-02","include_predictions":true,
-        "ratings":{"tennis":{"team":[0.45,0.0002,1],"noise":0.75,"win_bonus":0.4}}"#;
+    let cfg = &format!(
+        r#""report_blend":true,"levels":["tour"],"score_from":"2024-01-02","include_predictions":true{}"#,
+        rough("")
+    );
     let before = report(&rows, cfg);
     rows[201] = tour(201, "01-03T12:00", "away");
     let after = report(&rows, cfg);
@@ -631,8 +648,6 @@ fn two_way_market_ignores_draw_quotes_and_pushes_reserve_exposure() {
 
 #[test]
 fn tuning_warms_on_target_dates_and_never_fits_on_check_results() {
-    use smart_betting_system::backtest::{starting_settings, Sport, Training};
-
     let mut rows: Vec<_> = (1..=8)
         .map(|day| {
             let level = if day == 2 { "itf" } else { "tour" };
@@ -648,8 +663,8 @@ fn tuning_warms_on_target_dates_and_never_fits_on_check_results() {
     };
     let data = prepare(&rows);
     let settings = starting_settings(Sport::Tennis);
-    let config = r#","model":"ratings","levels":["tour"]"#;
-    let losses: Vec<_> = homes(&rows, config).iter().map(|p| -p.ln()).collect();
+    let config = format!(r#"{},"levels":["tour"]"#, rough(""));
+    let losses: Vec<_> = homes(&rows, &config).iter().map(|p| -p.ln()).collect();
     assert_eq!(losses.len(), 7);
     // First target warms up, four fit, and two are reserved for the check.
     let expected = losses[1..5].iter().sum::<f64>() / 4.;
@@ -662,6 +677,25 @@ fn tuning_warms_on_target_dates_and_never_fits_on_check_results() {
     let changed = prepare(&rows);
     close(changed.fit_loss(&settings), expected);
     assert_ne!(changed.compare(&settings, &other).unwrap().1, difference);
+    // Where some games have a price, those without one teach but are not scored.
+    let unprice = |row: &mut String| *row = row.replace(r#""odds_home":3"#, r#""odds_home":null"#);
+    unprice(&mut rows[3]);
+    assert_eq!((data.fit_games(), prepare(&rows).fit_games()), (4, 3));
+    rows.iter_mut().for_each(unprice);
+    assert_eq!(prepare(&rows).fit_games(), 4);
+}
+
+#[test]
+fn a_lower_tennis_tour_scored_alone_uses_its_own_built_in_settings() {
+    let itf = |id, start| with_fields(game(id, start, "home"), r#""level":"itf""#);
+    let games = [itf(1, "01-01T12:00"), itf(2, "01-02T12:00")];
+    let forecast = |rest: &str| homes(&games, &format!(r#","model":"ratings","levels":{rest}"#))[1];
+    let (alone, mixed) = (forecast(r#"["itf"]"#), forecast(r#"["itf","tour"]"#));
+    assert_ne!(alone, mixed);
+    close(mixed, homes(&games, r#","model":"ratings""#)[1]);
+    // Naming one setting changes only that one.
+    let named = r#"["itf"],"ratings":{"tennis":{"slam_scale":1.3}}"#;
+    close(forecast(named), alone);
 }
 
 #[test]
@@ -763,7 +797,7 @@ fn delayed_settlements_split_in_time_but_keep_one_betting_block() {
 
 #[test]
 fn a_closing_price_teaches_later_games_and_never_its_own_forecast() {
-    let config = r#","model":"ratings","ratings":{"tennis":{"price":[0.2,1]}}"#;
+    let config = &rough(r#""price":[0.2,1]"#);
     let with_price = |home: &str, away: &str| {
         let first = game(1, "01-01T12:00", "home")
             .replace(r#""odds_home":3"#, &format!(r#""odds_home":{home}"#))
@@ -783,18 +817,21 @@ fn a_closing_price_teaches_later_games_and_never_its_own_forecast() {
         game(2, "01-02T12:00", "home"),
     ];
     close(homes(&games, &late)[1], outsider[0]);
-    // The setting is optional, and nonsense is refused.
-    let ignored = homes(
-        &games,
-        r#","model":"ratings","ratings":{"tennis":{"price":[0,1]}}"#,
-    );
-    close(
-        ignored[1],
-        homes(&games, r#","model":"ratings","ratings":{"tennis":{}}"#)[1],
-    );
+    close(homes(&games, &rough(r#""price":[0,1]"#))[1], unpriced[1]);
+    // A price as doubtful as the game itself counts as much as the result: one look,
+    // halfway between the two, with half the noise.
+    let logistic = std::f64::consts::PI / 3_f64.sqrt();
+    let (noise, before) = (0.75_f64.powi(2), 2. * 0.45_f64.powi(2));
+    let quoted = 0.75 * 0.25_f64.ln() / (2. * logistic);
+    let mean = (0.4 + quoted) / 2. * before / (before + noise / 2.);
+    // Each player keeps half the doubt, less what the look removed, plus a day's drift.
+    let after = before - before.powi(2) / 2. / (before + noise / 2.) + 2. * 0.0002;
+    let x = mean / (after + noise).sqrt();
+    let expected = 1. / (1. + (-logistic * x).exp());
+    close(homes(&games, &rough(r#""price":[0.75,1]"#))[1], expected);
     for bad in ["[0.2]", "[-1,1]", "[0.2,-1]", "0.2"] {
-        let config = format!(r#""model":"ratings","ratings":{{"tennis":{{"price":{bad}}}}}"#);
-        assert!(!invoke(&games, &config).status.success(), "{bad}");
+        let config = rough(&format!(r#""price":{bad}"#));
+        assert!(!invoke(&games, &config[1..]).status.success(), "{bad}");
     }
 }
 
@@ -811,17 +848,13 @@ fn a_recently_active_player_gets_an_edge_that_fades() {
         named(2, "01-02T12:00", "B", "C"),
         named(3, "06-01T12:00", "B", "D"),
     ];
-    let config = |edge: &str| {
-        format!(
-            r#","model":"ratings","ratings":{{"tennis":{{"activity":[{edge},45],"break_days":1000}}}}"#
-        )
-    };
+    let config = |edge: &str| rough(&format!(r#""activity":[{edge},45],"break_days":1000"#));
     let (without, with) = (homes(&games, &config("0")), homes(&games, &config("0.2")));
     close(without[0], with[0]);
     let gains = [with[1] - without[1], with[2] - without[2]];
     assert!(gains[0] > 0.02 && gains[1] > 0. && gains[1] < gains[0]);
     for bad in ["[0.2]", "[-1,45]", "[0.2,0]"] {
-        let config = format!(r#""model":"ratings","ratings":{{"tennis":{{"activity":{bad}}}}}"#);
-        assert!(!invoke(&games, &config).status.success(), "{bad}");
+        let config = rough(&format!(r#""activity":{bad}"#));
+        assert!(!invoke(&games, &config[1..]).status.success(), "{bad}");
     }
 }

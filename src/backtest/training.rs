@@ -12,7 +12,8 @@ struct Game {
     target: bool,
 }
 
-/// The tuner scores only target games, but every finished game teaches the model.
+/// The tuner scores only target games, but every finished game teaches the model. Games
+/// without a price are often of another kind, so where prices exist they are no target.
 pub struct Training {
     sport: Sport,
     layout: Layout,
@@ -35,6 +36,7 @@ impl Training {
         if data.layouts.len() != 1 || !data.layouts.contains_key(&sport) {
             return Err(JsonError("expected one matching sport".into()));
         }
+        let priced = data.games.iter().any(|g| g.rating.price.is_some());
         let mut games = Vec::with_capacity(data.games.len());
         let mut ends = Vec::new();
         let mut dates = Vec::new();
@@ -42,7 +44,9 @@ impl Training {
             let day = group[0].day();
             for g in group {
                 let Some(result) = g.result else { continue };
-                let target = g.scored() && (levels.is_empty() || levels.contains(&g.level));
+                let target = g.scored()
+                    && (levels.is_empty() || levels.contains(&g.level))
+                    && (!priced || g.rating.price.is_some());
                 if target {
                     dates.push(day);
                 }

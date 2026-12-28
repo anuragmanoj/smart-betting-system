@@ -1,11 +1,14 @@
-//! Shared starting values and validation for replay and tuning.
+//! Built-in rating settings, the starting values of their search, and validation.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::Sport;
-use crate::{JsonError, JsonValue as Value};
+use crate::{parse_json, JsonError, JsonValue as Value};
 
-/// Preserve parameter order as a tie-breaker in the settings search.
+/// Written by `examples/tune.rs --all`, one search per entry.
+const TUNED: &str = include_str!("tuned.json");
+
+/// Rough values the settings search starts from. Their order breaks ties.
 pub fn starting_settings(sport: Sport) -> Vec<(&'static str, Value)> {
     use Value::{Number as N, UInt};
     let kind = |spread, drift, kept| Value::Array(vec![N(spread), N(drift), N(kept)]);
@@ -99,9 +102,19 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    pub fn new(sport: Sport) -> Self {
-        let defaults = starting_settings(sport);
-        Self::parse(sport, &defaults).expect("valid built-in ratings")
+    /// The tuned settings. The two lower tennis tours have their own, used when only
+    /// that level is scored.
+    pub fn tuned(sport: Sport, levels: Option<&BTreeSet<String>>) -> Self {
+        let only = levels.filter(|l| l.len() == 1).and_then(|l| l.first());
+        let name = match (sport, only.map(String::as_str)) {
+            (Sport::Tennis, Some("challenger")) => "tennis_challenger",
+            (Sport::Tennis, Some("itf")) => "tennis_itf",
+            _ => sport.as_str(),
+        };
+        let all = parse_json(TUNED).expect("valid tuned.json");
+        let fields = all.as_object().unwrap()[name].as_object().unwrap();
+        let entries: Vec<_> = fields.iter().map(|(k, v)| (&**k, v.clone())).collect();
+        Self::parse(sport, &entries).expect("valid built-in ratings")
     }
 
     pub fn parse(sport: Sport, entries: &[(&str, Value)]) -> Result<Self, JsonError> {

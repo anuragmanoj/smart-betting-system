@@ -51,7 +51,8 @@ fn config(value: Option<&Value>) -> Result<Config, JsonError> {
                 for (name, fields) in v.as_object()? {
                     let sport = Sport::parse(name)
                         .ok_or_else(|| JsonError(format!("unknown sport '{name}'")))?;
-                    let mut settings = Settings::new(sport);
+                    // Keys arrive in alphabetical order, so the levels are known by now.
+                    let mut settings = Settings::tuned(sport, cfg.levels.as_ref());
                     for (key, value) in fields.as_object()? {
                         settings.set(sport, key, value)?;
                     }

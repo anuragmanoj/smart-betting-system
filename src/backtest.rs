@@ -287,7 +287,7 @@ pub fn run(input: &JsonValue) -> Result<JsonValue, JsonError> {
             let settings = cfg
                 .ratings
                 .remove(&sport)
-                .unwrap_or_else(|| Settings::new(sport));
+                .unwrap_or_else(|| Settings::tuned(sport, cfg.levels.as_ref()));
             ratings.insert(sport, Model::new(settings, &layout));
         }
     }
