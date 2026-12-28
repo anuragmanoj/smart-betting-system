@@ -93,6 +93,8 @@ pub(super) struct Settings {
     pub level_start: BTreeMap<String, f64>,
     /// Spread of a closing price around the true margin (0 ignores prices) and its scale.
     pub price: (f64, f64),
+    /// Edge of a recently active player, and the days over which activity fades.
+    pub activity: (f64, f64),
     pub break_days: i64,
 }
 
@@ -126,6 +128,7 @@ impl Settings {
             tier_gap: 0.,
             level_start: BTreeMap::new(),
             price: (0., 1.),
+            activity: (0., 45.),
             break_days: 60,
         };
         for (name, value) in entries {
@@ -207,6 +210,15 @@ impl Settings {
                     return Err(invalid());
                 };
                 self.price = (nonnegative(noise)?, nonnegative(scale)?);
+            }
+            "activity" => {
+                let [edge, fade] = v.as_array()? else {
+                    return Err(invalid());
+                };
+                self.activity = (nonnegative(edge)?, nonnegative(fade)?);
+                if self.activity.1 == 0. {
+                    return Err(invalid());
+                }
             }
             "break_days" => {
                 self.break_days = days(v)?;

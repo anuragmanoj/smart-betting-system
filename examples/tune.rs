@@ -72,7 +72,11 @@ fn optional(sport: Sport) -> Settings {
             ("win_bonus", one(0.2)),
             ("power", one(1.)),
         ],
-        Sport::Tennis => vec![("price", list(&[0.2, 1.])), ("power", one(1.))],
+        Sport::Tennis => vec![
+            ("price", list(&[0.2, 1.])),
+            ("activity", list(&[0.13, 45.])),
+            ("power", one(1.)),
+        ],
         Sport::Cricket => vec![
             ("team_home", list(&[8., 0., 1.])),
             ("win_bonus", one(10.)),

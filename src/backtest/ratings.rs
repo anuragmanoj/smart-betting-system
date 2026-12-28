@@ -69,6 +69,8 @@ pub(super) struct Model {
     settings: Settings,
     levels: Vec<f64>,
     state: Vec<Option<Strength>>,
+    /// Fading count of recent games and the day of the last one, per team.
+    recent: Vec<(f64, i64)>,
 }
 
 impl Model {
@@ -82,6 +84,7 @@ impl Model {
             settings,
             levels,
             state: vec![None; layout.size],
+            recent: vec![(0., 0); layout.size],
         }
     }
 
@@ -105,6 +108,11 @@ impl Model {
             (s.variance + kind.drift * gap as f64).min((kind.spread * kind.spread).max(s.variance));
         s.day = day;
         s
+    }
+
+    fn recent(&self, id: usize, day: i64) -> f64 {
+        let (count, last) = self.recent[id];
+        count * (-((day - last).max(0) as f64) / self.settings.activity.1).exp()
     }
 
     fn expected(&self, row: &Row, mut visit: impl FnMut(usize, f64, Strength)) -> (f64, f64) {
@@ -139,6 +147,11 @@ impl Model {
             } else if s.rested.0 != 0 && off >= s.rested.0 && off < s.break_days {
                 margin += sign * s.rested.1;
             }
+        }
+        if s.activity.0 > 0. {
+            // The square root makes the first games back count most.
+            let [home, away] = row.teams.map(|id| self.recent(id, row.day).sqrt());
+            margin += s.activity.0 * (home - away);
         }
         (margin, variance + s.noise_variance)
     }
@@ -209,6 +222,9 @@ impl Model {
         }
         for &mut (id, _, part) in parts {
             self.state[id] = Some(part);
+        }
+        for id in row.teams {
+            self.recent[id] = (self.recent(id, row.day) + 1., row.day);
         }
     }
 }

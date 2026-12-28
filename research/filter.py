@@ -45,12 +45,15 @@ class Model:
         level_start: dict[str, float] | None = None,
         break_days: int = 60,
         price: tuple[float, float] = (0.0, 1.0),
+        activity: tuple[float, float] = (0.0, 45.0),
     ) -> None:
         self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
         self.level_start = level_start or {}
         # (kind, pool, name) -> [mean, variance, day of last game, start mean]
         self.state: dict[tuple[str, str, str], list[float]] = {}
         self.last_played: dict[tuple[str, str], int] = {}
+        # (pool, name) -> (fading count of recent games, day of the last one)
+        self.recent: dict[tuple[str, str], tuple[float, int]] = {}
 
     def _parts(self, game: Game) -> list[tuple[int, Kind, tuple[str, str, str], float]]:
         """Every strength in this game: (sign, kind settings, key, start mean)."""
@@ -82,6 +85,10 @@ class Model:
             variance = kept * kept * variance + (1 - kept * kept) * spread * spread
         return mean, min(variance + drift * away, max(spread * spread, variance)), start
 
+    def _recent(self, who: tuple[str, str], day: int) -> float:
+        count, last = self.recent.get(who, (0.0, day))
+        return count * math.exp(-max(day - last, 0) / self.activity[1])
+
     def _expected(self, game: Game, day: int):
         now = [(sign, key, *self._now(kind, key, start, day)) for sign, kind, key, start in self._parts(game)]
         margin = sum(sign * mean for sign, _, mean, _, _ in now)
@@ -92,6 +99,8 @@ class Model:
                 margin -= sign * self.tired
             elif self.rested[0] and off >= self.rested[0] and off < self.break_days:
                 margin += sign * self.rested[1]
+            # The square root makes the first games back count most.
+            margin += sign * self.activity[0] * math.sqrt(self._recent((pool, game[side]), day))
         variance = sum(v for _, _, _, v, _ in now) + self.noise * self.noise
         return now, margin, variance
 
@@ -141,7 +150,9 @@ class Model:
             self.state[key] = [mean, own, day, start]
         pool = game.get("pool", game["league"])
         for side in ("home", "away"):
-            self.last_played[(pool, game[side])] = day
+            who = (pool, game[side])
+            self.last_played[who] = day
+            self.recent[who] = (self._recent(who, day) + 1, day)
 
 
 # Rough starting settings, before any tuning.

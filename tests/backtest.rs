@@ -797,3 +797,31 @@ fn a_closing_price_teaches_later_games_and_never_its_own_forecast() {
         assert!(!invoke(&games, &config).status.success(), "{bad}");
     }
 }
+
+#[test]
+fn a_recently_active_player_gets_an_edge_that_fades() {
+    let named = |id, start: &str, home: &str, away: &str| {
+        game(id, start, "home")
+            .replace(r#""home":"A""#, &format!(r#""home":"{home}""#))
+            .replace(r#""away":"B""#, &format!(r#""away":"{away}""#))
+    };
+    // A has beaten B before; C is new. Only the activity setting can favour B over C.
+    let games = [
+        named(1, "01-01T12:00", "A", "B"),
+        named(2, "01-02T12:00", "B", "C"),
+        named(3, "06-01T12:00", "B", "D"),
+    ];
+    let config = |edge: &str| {
+        format!(
+            r#","model":"ratings","ratings":{{"tennis":{{"activity":[{edge},45],"break_days":1000}}}}"#
+        )
+    };
+    let (without, with) = (homes(&games, &config("0")), homes(&games, &config("0.2")));
+    close(without[0], with[0]);
+    let gains = [with[1] - without[1], with[2] - without[2]];
+    assert!(gains[0] > 0.02 && gains[1] > 0. && gains[1] < gains[0]);
+    for bad in ["[0.2]", "[-1,45]", "[0.2,0]"] {
+        let config = format!(r#""model":"ratings","ratings":{{"tennis":{{"activity":{bad}}}}}"#);
+        assert!(!invoke(&games, &config).status.success(), "{bad}");
+    }
+}

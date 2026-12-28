@@ -14,6 +14,10 @@ import harness
 BINARY = Path(__file__).resolve().parents[1] / "target" / "release" / "smart-betting-system"
 
 
+# Switch on the parts that the starting settings leave out.
+EXTRA = {"price": [0.3, 1.1], "activity": [0.1, 45]}
+
+
 def key(game: dict) -> tuple[str, str]:
     return game["source"], game["event_id"]
 
@@ -35,7 +39,7 @@ def main() -> None:
     previous, paired = [], {}
     failed = False
     for lag in (0, 5):
-        rows = harness.walk(Model(**START[sport], price=(0.2 * START[sport]["noise"], 1.1)), games, lag_hours=lag)
+        rows = harness.walk(Model(**START[sport], **EXTRA), games, lag_hours=lag)
         if not rows:
             raise ValueError("no finished games to compare")
         # Date-only schedules can produce identical inputs to every expensive refit.
@@ -46,9 +50,8 @@ def main() -> None:
             }
             previous = rows
 
-        ratings = {sport: {"price": [0.2 * START[sport]["noise"], 1.1]}}
         config = dict(
-            model="ratings", ratings=ratings, report_blend=True, include_predictions=True, result_lag_hours=lag
+            model="ratings", ratings={sport: EXTRA}, report_blend=True, include_predictions=True, result_lag_hours=lag
         )
         payload = json.dumps({"games": games, "config": config}, separators=(",", ":"), ensure_ascii=False)
         start = time.perf_counter()
