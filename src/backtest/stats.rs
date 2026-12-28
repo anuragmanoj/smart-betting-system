@@ -95,70 +95,38 @@ impl Ledger {
         }
     }
 
-    pub fn place(&mut self, cfg: &SimConfig, delayed: bool) -> Result<(), DomainError> {
+    /// Stakes share the balance that is free right now and stay reserved until release.
+    pub fn place(&mut self, cfg: &SimConfig) -> Result<(), DomainError> {
         if self.pending.is_empty() || self.balance == 0. {
             self.pending.clear();
             return Ok(());
         }
-        // A future push also ties up cash. Preserve the immediate ledger's
-        // separate sums for risk and refunds when there is no delay.
-        let (risk, exposure) = if delayed {
-            let all = sum_fractions(self.pending.iter().map(|t| t.fraction));
-            (all, all)
-        } else {
-            let fractions = |void| {
-                sum_fractions(
-                    self.pending
-                        .iter()
-                        .filter(|t| t.payout.is_none() == void)
-                        .map(|t| t.fraction),
-                )
-            };
-            let risk = fractions(false);
-            (risk, risk + fractions(true))
-        };
+        let exposure = sum_fractions(self.pending.iter().map(|t| t.fraction));
         let divisor = exposure.max(1.);
         // Debit once so a fully allocated group leaves exactly zero free.
-        let staked = self.balance * (risk / divisor);
-        let mut payout = 0.;
+        let staked = self.balance * (exposure / divisor);
         for ticket in self.pending.drain(..) {
             let stake = self.balance * (ticket.fraction / divisor);
             cfg.validate_stake(stake, self.balance)?;
             if stake == 0. {
-                if ticket.fraction > 0. && (delayed || ticket.payout.is_some()) {
+                if ticket.fraction > 0. {
                     return Err(DomainError::InvalidParams("backtest stake underflow"));
                 }
                 continue;
             }
-            if delayed {
-                self.open
-                    .entry(ticket.available)
-                    .or_default()
-                    .push(OpenBet {
-                        group: self.groups.len(),
-                        stake,
-                        payout: ticket.payout,
-                    });
-            } else if let Some(price) = ticket.payout {
-                self.bets += 1;
-                payout += stake * price;
-            }
+            self.open
+                .entry(ticket.available)
+                .or_default()
+                .push(OpenBet {
+                    group: self.groups.len(),
+                    stake,
+                    payout: ticket.payout,
+                });
         }
         if staked > 0. {
             self.balance -= staked;
-            if delayed {
-                self.reserved += staked;
-                self.groups.push(Flow::default());
-            } else {
-                let group = Flow {
-                    staked,
-                    profit: payout - staked,
-                };
-                self.total.add(group);
-                self.groups.push(group);
-                self.balance += payout;
-                self.mark_equity()?;
-            }
+            self.reserved += staked;
+            self.groups.push(Flow::default());
         }
         Ok(())
     }
@@ -300,11 +268,8 @@ impl Daily {
     }
 
     pub fn interval(&self, seed: u64) -> Option<[f64; 2]> {
-        match self.blocks.len() {
-            0 => None,
-            1 => Some([self.blocks[0].roi(); 2]),
-            _ => Some(interval(&self.blocks, seed)),
-        }
+        // One day has nothing to be compared with, so it cannot show its own spread.
+        (self.blocks.len() >= 2).then(|| interval(&self.blocks, seed))
     }
 }
 

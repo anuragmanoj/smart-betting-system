@@ -1,15 +1,13 @@
 //! Walk-forward geometric pooling and its market-only baseline.
 
-use std::collections::VecDeque;
-
-use super::Game;
+use super::{Game, Waiting};
 use crate::OutcomeProbs;
 
 // A closing market is nearly right. This pull equals a prior spread of 0.05 on each
 // weight, so a larger correction needs thousands of games behind it.
 const PULL: f64 = 400.;
 const MIN_PAST: usize = 200;
-const REFIT_DAYS: u64 = 30;
+const REFIT: i64 = 30 * 86400;
 
 // Every refit revisits the full history, so keep the log probabilities.
 struct Logs {
@@ -78,20 +76,20 @@ fn fit(past: &[(Logs, usize)], [mut a, mut b]: [f64; 2], free_a: bool) -> [f64; 
 
 pub(super) struct Blend {
     past: Vec<(Logs, usize)>,
-    waiting: VecDeque<(i64, Logs, usize)>,
+    waiting: Waiting<(Logs, usize)>,
     weights: [f64; 2],
     alone: [f64; 2],
-    next_fit: u64,
+    period: i64,
 }
 
 impl Default for Blend {
     fn default() -> Self {
         Self {
             past: Vec::new(),
-            waiting: VecDeque::new(),
+            waiting: Waiting::new(),
             weights: [0., 1.],
             alone: [0., 1.],
-            next_fit: 0,
+            period: i64::MIN,
         }
     }
 }
@@ -104,36 +102,25 @@ impl Blend {
         market: OutcomeProbs,
         available: i64,
     ) -> (OutcomeProbs, OutcomeProbs) {
-        let day = game.day();
-        let result = game.result.filter(|_| game.scored());
-        let (mut weights, mut alone) = (self.weights, self.alone);
-        if day >= self.next_fit {
-            let midnight = game.seconds() - (game.start % 86400) as i64;
-            while self.waiting.front().is_some_and(|row| row.0 <= midnight) {
-                let (_, logs, outcome) = self.waiting.pop_front().unwrap();
-                self.past.push((logs, outcome));
+        // Refits follow the calendar, so no result can bring one forward or put it off.
+        let period = game.seconds().div_euclid(REFIT);
+        if period != self.period {
+            self.period = period;
+            while let Some(row) = self.waiting.pop(period * REFIT) {
+                self.past.push(row);
             }
             if self.past.len() >= MIN_PAST {
-                weights = fit(&self.past, weights, true);
-                alone = fit(&self.past, alone, false);
-                // A push reserves exposure but cannot advance the scored-day clock.
-                if result.is_some() {
-                    self.weights = weights;
-                    self.alone = alone;
-                    self.next_fit = day + REFIT_DAYS;
-                }
-            } else {
-                // Crossing the threshold mid-day must not trigger a refit.
-                self.next_fit = day + 1;
+                self.weights = fit(&self.past, self.weights, true);
+                self.alone = fit(&self.past, self.alone, false);
             }
         }
         let row = Logs::new(own, market);
         let pair = (
-            OutcomeProbs::from_array(row.pool(alone)),
-            OutcomeProbs::from_array(row.pool(weights)),
+            OutcomeProbs::from_array(row.pool(self.alone)),
+            OutcomeProbs::from_array(row.pool(self.weights)),
         );
-        if let Some(result) = result {
-            self.waiting.push_back((available, row, result.index()));
+        if let Some(result) = game.settled() {
+            self.waiting.push(available, (row, result.index()));
         }
         pair
     }

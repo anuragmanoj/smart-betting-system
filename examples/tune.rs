@@ -187,7 +187,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let sport = Sport::parse(name).ok_or("unrecognized sport")?;
-    let input = parse_json(&fs::read_to_string(path)?)?;
+    let mut input = parse_json(&fs::read_to_string(path)?)?;
+    // Results arrive as late as they do in the backtest.
+    if let Value::Object(root) = &mut input {
+        root.insert("config".into(), parse_json(r#"{"result_lag_hours":5}"#)?);
+    }
     let data = Training::new(&input, sport, &levels, (!all).then(|| check_from(sport)))?;
     drop(input);
     let start = starting_settings(sport);

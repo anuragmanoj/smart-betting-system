@@ -7,15 +7,17 @@ A model is a class named Model with two methods:
                                           "predicted", the forecast made before it, and
                                           "closing", its last market probabilities
 
-predict only ever receives facts known before the start, and never a price. Games that start together, or on the same UTC date when any start time
-that day is unknown, are all predicted before any of them reaches update.
+predict only ever receives facts known before the start, and never a price. A result
+reaches update once it is known: `lag` hours after the start, or after the end of the
+day when only the date is known.
 """
 from __future__ import annotations
 
 import argparse
-import collections
 import datetime as dt
+import heapq
 import importlib.util
+import itertools
 import json
 import math
 import random
@@ -26,25 +28,17 @@ PREGAME = (
     "stage", "venue", "home_lead", "away_lead", "pool", "tier", "level", "surface",
 )
 AFTER = ("home_score", "away_score", "home_games", "away_games", "result")
-PULL, MIN_PAST, REFIT_DAYS = 400.0, 200, 30
+PULL, MIN_PAST, REFIT = 400.0, 200, 30 * 86400
 OUTCOMES = ("home", "draw", "away")
 Game = dict[str, Any]
 Probs = tuple[float, float, float]
 
 
 def groups(games: Iterable[Game]) -> Iterator[list[Game]]:
-    """Chronological groups whose results must stay hidden from each other."""
-    days: dict[str, list[Game]] = {}
-    for game in sorted(games, key=lambda g: (g["start_utc"], g["event_id"], g["source"])):
-        days.setdefault(game["start_utc"][:10], []).append(game)
-    for day in days.values():
-        if any(g.get("time_known", True) is False for g in day):
-            yield day
-            continue
-        starts: dict[str, list[Game]] = {}
-        for game in day:
-            starts.setdefault(game["start_utc"], []).append(game)
-        yield from starts.values()
+    """Games that start together. A date-only game counts from midnight."""
+    ordered = sorted(games, key=lambda g: (g["start_utc"], g["event_id"], g["source"]))
+    for _, group in itertools.groupby(ordered, key=lambda g: g["start_utc"]):
+        yield list(group)
 
 
 def pregame(game: Game) -> Game:
@@ -64,24 +58,19 @@ def seconds(game: Game) -> float:
 
 
 def available(game: Game, lag: float) -> float:
-    """When a result may be used: `lag` seconds after the start, or the next UTC day."""
-    if game.get("time_known", True) is False:
-        return seconds(game) + 86400
-    return seconds(game) + lag
+    """When a result may be used: `lag` seconds after the latest possible start."""
+    day = 86400 if game.get("time_known", True) is False else 0
+    return seconds(game) + day + lag
 
 
 def walk(model: Any, games: Iterable[Game], *, lag_hours: float = 0) -> list[tuple[Game, Probs]]:
-    """Predict every finished game in order, then let the model learn from it.
-
-    With a lag, a result stays hidden until that many hours after its game began.
-    Results are always learned in the order the games were predicted.
-    """
+    """Predict every finished game in order. The model learns each result once it is known."""
     predictions = []
-    waiting: collections.deque[tuple[float, Game]] = collections.deque()
+    waiting: list[tuple[float, int, Game]] = []
     for group in groups(games):
-        now = min(seconds(g) for g in group)
+        now = seconds(group[0])
         while waiting and waiting[0][0] <= now:
-            model.update(waiting.popleft()[1])
+            model.update(heapq.heappop(waiting)[2])
         forecasts = []
         finished = [g for g in group if g["result"] is not None]
         for game in finished:
@@ -91,12 +80,9 @@ def walk(model: Any, games: Iterable[Game], *, lag_hours: float = 0) -> list[tup
             if game["sport"] != "soccer" and probs[1] != 0:
                 raise ValueError("draw probability must be zero outside soccer")
             forecasts.append((game, probs))
-        for game, probs in forecasts:
+        for count, (game, probs) in enumerate(forecasts, len(predictions)):
             learned = {**settled(game, pregame(game)), "predicted": probs}
-            if lag_hours:
-                waiting.append((available(game, lag_hours * 3600), learned))
-            else:
-                model.update(learned)
+            heapq.heappush(waiting, (available(game, lag_hours * 3600), count, learned))
         predictions += forecasts
     return predictions
 
@@ -154,31 +140,27 @@ def fit_pool(rows: list[tuple[int, Probs, Probs]], a: float, b: float, *, free_a
 def blend(rows: list[tuple[Game, Probs]], lag_hours: float = 0) -> list[tuple[Game, Probs, Probs, Probs, Probs]]:
     """(game, model, market, recalibrated market, blend) for each priced, scored game.
 
-    Refits use only earlier games whose results were available by UTC midnight,
-    in prediction order. The recalibrated market uses the same fit without the model, so
-    the blend beating it is what the model itself contributes.
+    Weights are refitted every 30 days, on fixed dates, with the results known by then.
+    The recalibrated market uses the same fit without the model, so the blend beating it
+    is what the model itself contributes.
     """
     result, past = [], []
-    waiting = collections.deque()
-    weights, alone, next_fit = (0.0, 1.0), (0.0, 1.0), -math.inf
-    by_day: dict[str, list] = {}
+    waiting: list[tuple[float, int, tuple[int, Probs, Probs]]] = []
+    weights, alone, period = (0.0, 1.0), (0.0, 1.0), None
     for game, own in rows:
         other = market(game)
-        if other is not None and scored(game):
-            by_day.setdefault(game["start_utc"][:10], []).append((game, own, other))
-    for day in sorted(by_day):
-        today = dt.date.fromisoformat(day).toordinal()
-        midnight = dt.datetime.fromisoformat(day + "T00:00:00Z").timestamp()
-        while waiting and waiting[0][0] <= midnight:
-            past.append(waiting.popleft()[1])
-        if len(past) >= MIN_PAST and today >= next_fit:
-            weights = fit_pool(past, *weights)
-            alone = fit_pool(past, *alone, free_a=False)
-            next_fit = today + REFIT_DAYS
-        for game, own, other in by_day[day]:
-            result.append((game, own, other, pool(own, other, *alone), pool(own, other, *weights)))
-            ready = available(game, lag_hours * 3600) if lag_hours else seconds(game)
-            waiting.append((ready, (OUTCOMES.index(game["result"]), own, other)))
+        if other is None or not scored(game):
+            continue
+        if period != seconds(game) // REFIT:
+            period = seconds(game) // REFIT
+            while waiting and waiting[0][0] <= period * REFIT:
+                past.append(heapq.heappop(waiting)[2])
+            if len(past) >= MIN_PAST:
+                weights = fit_pool(past, *weights)
+                alone = fit_pool(past, *alone, free_a=False)
+        ready = available(game, lag_hours * 3600)
+        heapq.heappush(waiting, (ready, len(result), (OUTCOMES.index(game["result"]), own, other)))
+        result.append((game, own, other, pool(own, other, *alone), pool(own, other, *weights)))
     return result
 
 

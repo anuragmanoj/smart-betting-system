@@ -104,18 +104,18 @@ fn later_results_cannot_change_earlier_predictions_even_in_unsorted_input() {
 }
 
 #[test]
-fn a_date_only_row_freezes_the_whole_day_including_known_times_and_warmup() {
+fn a_date_only_result_waits_for_the_end_of_its_day_and_holds_back_no_other() {
     let games = [
-        game(1, "02-29T00:00", "home").replace(r#""neutral""#, r#""time_known":false,"neutral""#),
+        with_fields(game(1, "02-29T00:00", "home"), r#""time_known":false"#),
         game(2, "02-29T08:00", "home"),
         game(3, "02-29T15:00", "home"),
         game(4, "03-01T00:00", "away"),
     ];
     let p = homes(&games, "");
-    assert_eq!(&p[..3], &[0.5; 3]);
-    assert!(p[3] > 0.5);
-    assert_eq!(homes(&games, r#","warmup_games":1"#), vec![p[3]]);
-    assert!(homes(&games[1..], "")[1] > 0.5);
+    assert_eq!(&p[..2], &[0.5; 2]);
+    assert!(p[2] > 0.5 && p[3] > p[2]);
+    assert_eq!(p[2], homes(&games[1..], "")[1]);
+    assert_eq!(homes(&games, r#","warmup_games":2"#), vec![p[3]]);
 }
 
 #[test]
@@ -280,6 +280,10 @@ fn rejects_real_money_invalid_limits_bad_dates_and_duplicates() {
         vec![g.replace("tennis", "rugby")],
         vec![g.replace("odds_home\":3", "odds_home\":1")],
         vec![g.replace("odds_home\":3", "odds_home\":1e308")],
+        vec![with_fields(
+            game(1, "01-01T23:00", "home"),
+            r#""time_known":false"#,
+        )],
     ] {
         assert!(!invoke(&invalid, "").status.success());
     }
@@ -294,8 +298,8 @@ fn a_full_bankroll_loss_cannot_leave_dust_to_fund_another_bet() {
         let root = report(&games, &config);
         let s = obj(&root, "overall");
         assert_eq!(number(s, "bets"), count as f64);
-        assert_eq!(number(s, "staked"), 1000.);
-        assert_eq!(number(s, "profit"), -1000.);
+        close(number(s, "staked"), 1000.);
+        close(number(s, "profit"), -1000.);
         assert_eq!(number(s, "max_drawdown"), 1.);
     }
 }
@@ -419,11 +423,17 @@ fn lag_hides_a_result_until_the_exact_release_time() {
     let p = homes(&rows, &format!(r#"{},"result_lag_hours":5.5"#, rough("")));
     assert_eq!(&p[..2], &[0.5, 0.5]);
     assert!(p[2] > 0.5);
+    // A date-only game may have begun just before midnight, so its delay starts there.
     let unknown = [
         with_fields(game(1, "01-01T00:00", "home"), r#""time_known":false"#),
-        game(2, "01-02T00:00", "away"),
+        game(2, "01-03T11:59", "away").replace("\"A\"", "\"C\""),
+        game(3, "01-03T12:00", "away"),
     ];
-    assert!(homes(&unknown, &format!(r#"{},"result_lag_hours":48"#, rough("")))[1] > 0.5);
+    let p = homes(&unknown, &format!(r#"{},"result_lag_hours":36"#, rough("")));
+    assert!(p[2] > 0.5);
+    let early = [unknown[0].clone(), game(2, "01-03T11:59", "away")];
+    let config = format!(r#"{},"result_lag_hours":36"#, rough(""));
+    assert_eq!(homes(&early, &config)[1], 0.5);
 }
 
 #[test]
@@ -478,28 +488,28 @@ fn excluded_dates_and_levels_still_teach_the_ratings() {
 }
 
 #[test]
-fn blend_refits_only_on_earlier_utc_days_including_before_score_from() {
+fn blend_refits_use_only_results_from_before_the_period_and_score_from() {
     // Crossing 200 at noon must not change the evening forecast's weights.
     let tour = |id, start, result| with_fields(game(id, start, result), r#""level":"tour""#);
-    let mut rows: Vec<_> = (0..199).map(|i| tour(i, "01-01T12:00", "home")).collect();
+    let mut rows: Vec<_> = (0..199).map(|i| tour(i, "01-16T12:00", "home")).collect();
     rows.extend([
-        tour(199, "01-02T12:00", "home"),
-        tour(200, "01-02T18:00", "away"),
-        tour(201, "01-03T12:00", "home"),
-        tour(202, "01-03T14:00", "away"),
+        tour(199, "01-17T12:00", "home"),
+        tour(200, "01-17T18:00", "away"),
+        tour(201, "01-18T12:00", "home"),
+        tour(202, "01-18T14:00", "away"),
     ]);
     // Neither a different sport nor an excluded level may tip the training count to 200.
     rows.push(with_fields(
-        game(203, "01-01T12:00", "away").replace("Tour", "Other"),
+        game(203, "01-16T12:00", "away").replace("Tour", "Other"),
         r#""level":"itf""#,
     ));
-    rows.push(tour(204, "01-01T12:00", "home").replace("tennis", "cricket"));
+    rows.push(tour(204, "01-16T12:00", "home").replace("tennis", "cricket"));
     let cfg = &format!(
-        r#""report_blend":true,"levels":["tour"],"score_from":"2024-01-02","include_predictions":true{}"#,
+        r#""report_blend":true,"levels":["tour"],"score_from":"2024-01-17","include_predictions":true{}"#,
         rough("")
     );
     let before = report(&rows, cfg);
-    rows[201] = tour(201, "01-03T12:00", "away");
+    rows[201] = tour(201, "01-18T12:00", "away");
     let after = report(&rows, cfg);
     for i in 0..=2 {
         assert_eq!(prediction(&before, i), prediction(&after, i));
@@ -699,10 +709,10 @@ fn a_lower_tennis_tour_scored_alone_uses_its_own_built_in_settings() {
 }
 
 #[test]
-fn delayed_blend_freezes_the_available_history_at_utc_midnight() {
-    let mut rows: Vec<_> = (0..199).map(|i| game(i, "01-01T12:00", "home")).collect();
-    rows.push(game(199, "01-01T23:00", "home"));
-    rows.push(game(200, "01-02T15:00", "away"));
+fn delayed_blend_freezes_the_available_history_when_a_period_starts() {
+    let mut rows: Vec<_> = (0..199).map(|i| game(i, "01-17T12:00", "home")).collect();
+    rows.push(game(199, "01-17T23:00", "home"));
+    rows.push(game(200, "01-18T15:00", "away"));
     let weights = |rows: &[String], lag: u32| {
         let cfg = format!(r#""report_blend":true,"result_lag_hours":{lag}"#);
         let root = report(rows, &cfg);
@@ -711,11 +721,11 @@ fn delayed_blend_freezes_the_available_history_at_utc_midnight() {
     let delayed = weights(&rows, 5);
     let immediate = weights(&rows, 0);
     close(number(delayed.as_object().unwrap(), "market"), 1.);
-    rows[199] = game(199, "01-01T23:00", "away");
+    rows[199] = game(199, "01-17T23:00", "away");
     assert_eq!(weights(&rows, 5), delayed);
     assert_ne!(weights(&rows, 0), immediate);
     // A result available exactly at midnight is included in the fit.
-    rows[199] = game(199, "01-01T19:00", "home");
+    rows[199] = game(199, "01-17T19:00", "home");
     assert_eq!(weights(&rows, 5), immediate);
 }
 
@@ -760,39 +770,93 @@ fn delayed_groups_cannot_spend_open_stakes_even_on_pushes() {
 }
 
 #[test]
-fn delayed_blend_does_not_skip_a_blocked_result_in_prediction_order() {
-    let mut rows: Vec<_> = (0..199).map(|i| game(i, "01-01T00:00", "home")).collect();
-    rows.push(game(199, "01-03T23:00", "away"));
-    rows.push(with_fields(
-        game(200, "01-04T00:00", "home"),
-        r#""time_known":false"#,
-    ));
-    rows.push(game(201, "01-05T12:00", "away"));
-    let cfg = r#""result_lag_hours":48,"report_blend":true"#;
-    let market_weight = |games: &[String]| {
-        let root = report(games, cfg);
-        let s = obj(obj(&root, "by_sport"), "tennis");
-        number(obj(s, "blend_weights"), "market")
-    };
-    // The date-only game is ready, but the game before it is still unavailable.
-    close(market_weight(&rows), 1.);
-    rows.push(game(202, "01-06T00:00", "home"));
-    assert_ne!(market_weight(&rows), 1.);
+fn an_unknown_result_moves_no_refit_and_no_earlier_forecast() {
+    // The period starts on 01-18. Its first game ends in a win, a tie or not at all.
+    let mut rows: Vec<_> = (0..250).map(|i| game(i, "01-10T12:00", "home")).collect();
+    rows.push(game(250, "01-18T00:30", "home"));
+    rows.push(game(251, "01-18T02:00", "away"));
+    rows.push(game(252, "01-19T12:00", "away"));
+    rows.push(game(253, "01-20T12:00", "home"));
+    let config = r#""result_lag_hours":36,"report_blend":true,"include_predictions":true"#;
+    let base = report(&rows, config);
+    for result in [r#""draw""#, r#""away""#, "null"] {
+        rows[250] = game(250, "01-18T00:30", "?").replace(r#""?""#, result);
+        let root = report(&rows, config);
+        let skipped = usize::from(result == "null");
+        // Released on 01-19 at 12:30, so only the last game may notice it.
+        for i in 251..=252 {
+            assert_eq!(prediction(&base, i), prediction(&root, i - skipped));
+        }
+    }
 }
 
 #[test]
-fn delayed_settlements_split_in_time_but_keep_one_betting_block() {
+fn a_void_game_holds_its_stake_like_any_other_and_pays_it_back() {
+    let config = r#""result_lag_hours":5,"report_blend":true"#;
+    let mut rows = [
+        game(1, "01-01T15:00", "home"),
+        game(2, "01-01T15:30", "away").replace("Tour", "Other"),
+        game(3, "01-01T21:00", "away").replace("Tour", "Third"),
+    ];
+    let staked = |rows: &[String]| number(obj(&report(rows, config), "overall"), "staked");
+    let settled = staked(&rows[..2]) - 50.;
+    rows[0] = game(1, "01-01T15:00", "?").replace(r#""?""#, "null");
+    close(staked(&rows[..2]), settled);
+    let root = report(&rows, config);
+    let s = obj(&root, "overall");
+    close(number(s, "games"), 3.);
+    close(number(s, "predicted"), 2.);
+    close(number(s, "void_draws"), 0.);
+    close(number(s, "bets"), 2.);
+    close(number(obj(s, "flat"), "bets"), 2.);
+    // The refund arrives before the last bet, the loss as well.
+    close(number(s, "staked"), 47.5 + 0.05 * 952.5);
+}
+
+#[test]
+fn an_offer_that_looks_too_good_to_be_true_is_left_alone() {
+    let rows = [game(1, "01-01T12:00", "home")];
+    let bets = |limit: &str| {
+        let root = report(&rows, &format!(r#""report_blend":true{limit}"#));
+        let s = obj(&root, "overall");
+        (number(s, "bets"), number(obj(s, "flat"), "bets"))
+    };
+    // Even odds at a price of 3 promise a gain of 50%.
+    assert_eq!(bets(r#","max_edge":0.5"#), (1., 1.));
+    assert_eq!(bets(r#","max_edge":0.49"#), (0., 0.));
+    assert!(!invoke(&rows, r#""min_edge":0.1,"max_edge":0.05"#)
+        .status
+        .success());
+}
+
+#[test]
+fn a_date_only_bet_settles_after_its_day_with_or_without_a_delay() {
     let rows = [
         with_fields(game(1, "01-01T00:00", "home"), r#""time_known":false"#),
         game(2, "01-01T12:00", "away"),
+        game(3, "01-01T18:00", "home").replace("Tour", "Other"),
     ];
-    let root = report(&rows, r#""result_lag_hours":5"#);
+    for (lag, free) in [(0, 902.5), (5, 902.5), (12, 902.5)] {
+        let root = report(&rows, &format!(r#""result_lag_hours":{lag}"#));
+        let s = obj(&root, "overall");
+        close(number(s, "staked"), 50. + 47.5 + 0.05 * free);
+        close(number(s, "profit"), 100. - 47.5 + 0.1 * free);
+        // The timed loss settles first, the date-only win on the next day.
+        close(number(s, "max_drawdown"), 0.0475);
+    }
+}
+
+#[test]
+fn one_day_of_bets_gets_no_interval() {
+    let rows = [
+        game(1, "01-01T12:00", "home"),
+        game(2, "01-01T18:00", "home"),
+    ];
+    let root = report(&rows, r#""report_blend":true"#);
     let s = obj(&root, "overall");
-    close(number(s, "staked"), 100.);
-    close(number(s, "profit"), 50.);
-    // The timed loss settles at 17:00, before the midnight win.
-    close(number(s, "max_drawdown"), 0.05);
-    assert_eq!(s["roi_ci95"], JsonValue::Null);
+    assert_eq!(obj(s, "flat")["roi_ci95"], JsonValue::Null);
+    let paired = obj(obj(s, "comparisons"), "blend_vs_market");
+    assert_eq!(paired["ci95"], JsonValue::Null);
 }
 
 #[test]

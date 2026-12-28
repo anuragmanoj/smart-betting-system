@@ -1,4 +1,4 @@
-//! Offline walk-forward evaluation. Only a completed group can change ratings or cash.
+//! Offline walk-forward evaluation. Only a result that is known by then can change ratings or cash.
 
 mod blend;
 mod elo;
@@ -8,7 +8,7 @@ mod settings;
 mod stats;
 mod training;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::kelly::kelly_fraction_single;
 use crate::{DomainError, JsonError, JsonValue, Outcome, OutcomeProbs, SimConfig};
@@ -39,6 +39,7 @@ struct Config {
     sim: SimConfig,
     warmup_games: u64,
     min_edge: f64,
+    max_edge: f64,
     margin_scaling: bool,
     season_gap_days: u64,
     season_regression: f64,
@@ -61,6 +62,7 @@ impl Default for Config {
             sim: SimConfig::virtual_default(1000.),
             warmup_games: 0,
             min_edge: 0.,
+            max_edge: f64::INFINITY,
             margin_scaling: false,
             season_gap_days: 90,
             season_regression: 0.25,
@@ -103,22 +105,47 @@ impl Game<'_> {
         self.start / 86400
     }
 
-    fn scored(&self) -> bool {
-        self.result != Some(Outcome::Draw) || self.sport == Sport::Soccer
+    /// The result that settles forecasts and bets. A tie in a two-way sport settles
+    /// nothing, and neither does a game without a result.
+    fn settled(&self) -> Option<Outcome> {
+        self.result
+            .filter(|&r| r != Outcome::Draw || self.sport == Sport::Soccer)
     }
 
     fn seconds(&self) -> i64 {
         self.start as i64 - 62_135_596_800 // Unix epoch, as in the reference clock.
     }
 
+    /// When the result may be used. A date-only game may have begun at any time of its
+    /// day, so its delay starts when that day ends.
     fn available(&self, lag: f64) -> i64 {
-        let delay = if !self.time_known && lag > 0. {
-            86400.
-        } else {
-            lag
-        };
-        // All group starts and daily cutoffs fall on whole seconds.
-        (self.seconds() as f64 + delay).ceil() as i64
+        let day = if self.time_known { 0 } else { 86400 };
+        self.seconds() + day + lag.ceil() as i64
+    }
+}
+
+/// Rows that stay hidden for a while and then come out in the order they became known.
+struct Waiting<T> {
+    rows: BTreeMap<(i64, usize), T>,
+    count: usize,
+}
+
+impl<T> Waiting<T> {
+    fn new() -> Self {
+        Self {
+            rows: BTreeMap::new(),
+            count: 0,
+        }
+    }
+
+    fn push(&mut self, available: i64, row: T) {
+        self.rows.insert((available, self.count), row);
+        self.count += 1;
+    }
+
+    fn pop(&mut self, now: i64) -> Option<T> {
+        let first = self.rows.first_entry()?;
+        (first.key().0 <= now).then(|| first.remove())
     }
 }
 
@@ -129,7 +156,8 @@ struct Market {
 }
 
 impl Market {
-    // Select a single positive expected return before looking at the result.
+    // Select a single positive expected return before looking at the result. One that
+    // looks too good to be true is a mistake in the price, so it rules out the game.
     fn select(
         &self,
         p: OutcomeProbs,
@@ -147,21 +175,19 @@ impl Market {
                 }
             }
         }
-        Ok(best)
+        Ok(best.filter(|_| best_edge <= cfg.max_edge))
     }
 }
 
+/// Games that start together. A date-only game counts from midnight, the earliest it can start.
 fn groups<'a>(games: &'a [Game<'a>]) -> impl Iterator<Item = &'a [Game<'a>]> {
-    games.chunk_by(|a, b| a.day() == b.day()).flat_map(|day| {
-        let whole_day = day.iter().any(|g| !g.time_known);
-        day.chunk_by(move |a, b| whole_day || a.start == b.start)
-    })
+    games.chunk_by(|a, b| a.start == b.start)
 }
 
 struct Replay<'a> {
     leagues: BTreeMap<(Sport, &'a str), League<'a>>,
     ratings: BTreeMap<Sport, Model>,
-    waiting: VecDeque<(i64, &'a Game<'a>, Outcome, OutcomeProbs)>,
+    waiting: Waiting<(&'a Game<'a>, Outcome, OutcomeProbs)>,
     blends: BTreeMap<Sport, Blend>,
     by_sport: BTreeMap<Sport, Summary>,
     overall: Summary,
@@ -171,12 +197,8 @@ struct Replay<'a> {
 impl<'a> Replay<'a> {
     fn group(&mut self, games: &'a [Game<'a>], cfg: &Config) -> Result<(), DomainError> {
         let now = games[0].seconds();
-        if cfg.lag > 0. {
-            self.release(now)?;
-        }
-        // Keep prediction order even when a later result would be available sooner.
-        while self.waiting.front().is_some_and(|row| row.0 <= now) {
-            let (_, game, result, p) = self.waiting.pop_front().unwrap();
+        self.release(now)?;
+        while let Some((game, result, p)) = self.waiting.pop(now) {
             let league = self.leagues.get_mut(&(game.sport, game.league)).unwrap();
             if let Some(model) = self.ratings.get_mut(&game.sport) {
                 model.update(&game.rating, result);
@@ -199,7 +221,6 @@ impl<'a> Replay<'a> {
                 sport.games += 1;
                 self.overall.games += 1;
             }
-            let Some(result) = game.result else { continue };
             let league = self.leagues.entry((game.sport, game.league)).or_default();
             let p = if let Some(model) = self.ratings.get(&game.sport) {
                 let p = model.predict(&game.rating);
@@ -209,7 +230,9 @@ impl<'a> Replay<'a> {
                 league.predict(game, cfg)
             };
             let available = game.available(cfg.lag);
-            self.waiting.push_back((available, game, result, p));
+            if let Some(result) = game.result {
+                self.waiting.push(available, (game, result, p));
+            }
             if !eligible {
                 continue;
             }
@@ -220,7 +243,7 @@ impl<'a> Replay<'a> {
             if !counted || league.played < cfg.warmup_games {
                 continue;
             }
-            if cfg.include_predictions {
+            if cfg.include_predictions && game.result.is_some() {
                 self.predictions
                     .push(json::prediction(game, p, pooled, cfg.extended));
             }
@@ -234,20 +257,22 @@ impl<'a> Replay<'a> {
                 _ => None,
             };
             for summary in [&mut *sport, &mut self.overall] {
-                summary.predicted += 1;
-                if game.scored() {
+                if let Some(result) = game.settled() {
                     summary.record(game.day(), p, result, game.market, pooled);
-                } else {
+                } else if game.result.is_some() {
                     summary.void_draws += 1;
                 }
+                summary.predicted += u64::from(game.result.is_some());
                 if let Some((index, price, fraction)) = selection {
-                    let payout = if index == result.index() { price } else { 0. };
+                    let payout = game
+                        .settled()
+                        .map(|r| if index == r.index() { price } else { 0. });
                     summary.ledger.pending.push(Ticket {
                         fraction,
                         available,
-                        payout: game.scored().then_some(payout),
+                        payout,
                     });
-                    if cfg.extended && game.scored() {
+                    if let Some(payout) = payout.filter(|_| cfg.extended) {
                         summary.flat.add(game.day(), payout - 1.);
                         if let (BetAt::Open, Some(close)) = (&cfg.bet_at, game.closing) {
                             summary
@@ -261,7 +286,7 @@ impl<'a> Replay<'a> {
 
         // One opening balance per ledger. No earlier row in this group can fund a bet.
         for summary in self.by_sport.values_mut().chain([&mut self.overall]) {
-            summary.ledger.place(&cfg.sim, cfg.lag > 0.)?;
+            summary.ledger.place(&cfg.sim)?;
         }
         Ok(())
     }
@@ -294,7 +319,7 @@ pub fn run(input: &JsonValue) -> Result<JsonValue, JsonError> {
     let mut replay = Replay {
         leagues: BTreeMap::new(),
         ratings,
-        waiting: VecDeque::new(),
+        waiting: Waiting::new(),
         blends: BTreeMap::new(),
         by_sport: BTreeMap::new(),
         overall: Summary::new(cfg.sim.initial_bankroll),

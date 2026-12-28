@@ -34,6 +34,7 @@ fn config(value: Option<&Value>) -> Result<Config, JsonError> {
             "initial_bankroll" => cfg.sim.initial_bankroll = v.as_f64()?,
             "warmup_games" => cfg.warmup_games = v.as_u64()?,
             "min_edge" => cfg.min_edge = v.as_f64()?,
+            "max_edge" => cfg.max_edge = v.as_f64()?,
             "margin_scaling" => cfg.margin_scaling = boolean(v)?,
             "season_gap_days" => cfg.season_gap_days = v.as_u64()?,
             "season_regression" => cfg.season_regression = v.as_f64()?,
@@ -108,8 +109,10 @@ fn config(value: Option<&Value>) -> Result<Config, JsonError> {
     cfg.report_blend |= cfg.bet_with != BetWith::Model;
     cfg.extended |= cfg.report_blend;
     cfg.sim.validate()?;
-    if cfg.min_edge < 0. {
-        return Err(JsonError("min_edge must be non-negative".into()));
+    if cfg.min_edge < 0. || cfg.max_edge < cfg.min_edge {
+        return Err(JsonError(
+            "min_edge must be non-negative and no larger than max_edge".into(),
+        ));
     }
     if cfg.season_gap_days == 0 || !(0.0..=1.0).contains(&cfg.season_regression) {
         return Err(JsonError(
@@ -256,6 +259,16 @@ fn game<'a>(
     let level = context("level")?.unwrap_or("");
     let neutral = boolean(req(obj, "neutral")?)?;
     let start = timestamp(text("start_utc")?)?;
+    let time_known = obj
+        .get("time_known")
+        .map(boolean)
+        .transpose()?
+        .unwrap_or(true);
+    if !time_known && start % 86400 != 0 {
+        return Err(JsonError(
+            "a date-only game must start at midnight UTC".into(),
+        ));
+    }
     let day = context("local_date")?
         .map(date)
         .transpose()?
@@ -333,11 +346,7 @@ fn game<'a>(
         source: text("source")?,
         event_id: text("event_id")?,
         start,
-        time_known: obj
-            .get("time_known")
-            .map(boolean)
-            .transpose()?
-            .unwrap_or(true),
+        time_known,
         home,
         away,
         neutral,

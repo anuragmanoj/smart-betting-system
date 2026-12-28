@@ -81,9 +81,9 @@ The example shows all defaults. It yields two predictions, one matched market an
 ### Data and timing
 
 - Use distinct participant names, a stable league and a unique string `event_id` within each `source`. Remove duplicate coverage across sources before combining files. For tennis, assign A/B independently of the result and set `neutral` to true.
-- Supply UTC starts as `YYYY-MM-DDTHH:MM:SSZ`. For date-only data use midnight and `time_known: false`. The default is true. Rows sort by start, event ID and source. Equal starts form one group. Any unknown time groups **the whole UTC date**, including known starts across sports.
-- Each group uses only earlier groups for ratings, warm-up and available balances. The data has no finish times, so an earlier start is treated as settled before a later group. Overlapping fixtures can violate that assumption.
-- `result` is authoritative (`home`, `draw`, `away` or `null`). A null result counts only in `games`. Scores can be null. Ratings and the `warmup_games` counter are separate per sport and league. A group starting below the required count trains the model without scoring or staking.
+- Supply UTC starts as `YYYY-MM-DDTHH:MM:SSZ`. For date-only data use midnight and `time_known: false`. The default is true. Rows sort by start, event ID and source. Equal starts form one group. A date-only game counts from midnight, so its forecast uses only what was known by then.
+- A result reaches ratings, warm-up counts and the bank once it is known: `result_lag_hours` after the start, or after the end of the day for a date-only game. The data has no finish times. With the default delay of 0 an earlier start counts as settled, which overlapping games can violate, so set a delay before interpreting returns.
+- `result` is authoritative (`home`, `draw`, `away` or `null`). A null result, such as a walkover, counts only in `games`, and its bet holds the stake until the release time. Scores can be null. Ratings and the `warmup_games` counter are separate per sport and league. A game below the required count trains the model without scoring or staking.
 - Supply decimal odds greater than 1 or null. Use `odds_kind` of `opening`, `closing`, `unknown` or null. This label cannot verify when a quote was available. Filter for comparable pre-start quotes before interpreting returns.
 
 ### Rating assumptions

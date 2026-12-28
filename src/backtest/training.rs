@@ -1,15 +1,21 @@
-//! Prepared single-sport groups for repeated, allocation-free rating updates.
+//! One sport as a fixed list of forecasts and lessons, for fast repeated replays.
 
 use super::ratings::{Layout, Model, Row};
 use super::settings::Settings;
 use super::stats::Daily;
-use super::{groups, json, Sport};
+use super::{groups, json, Sport, Waiting};
 use crate::{JsonError, JsonValue, Outcome};
 
 struct Game {
     row: Row,
     result: Outcome,
-    target: bool,
+}
+
+/// On `day`, forecast a target game or learn the result of a game that is over.
+struct Step {
+    day: u64,
+    game: usize,
+    learn: bool,
 }
 
 /// The tuner scores only target games, but every finished game teaches the model. Games
@@ -18,7 +24,7 @@ pub struct Training {
     sport: Sport,
     layout: Layout,
     games: Vec<Game>,
-    ends: Vec<(u64, usize)>,
+    steps: Vec<Step>,
     warm: u64,
     check: u64,
 }
@@ -38,26 +44,37 @@ impl Training {
         }
         let priced = data.games.iter().any(|g| g.rating.price.is_some());
         let mut games = Vec::with_capacity(data.games.len());
-        let mut ends = Vec::new();
-        let mut dates = Vec::new();
+        let mut steps = Vec::with_capacity(2 * data.games.len());
+        let mut waiting = Waiting::new();
         for group in groups(&data.games) {
             let day = group[0].day();
+            while let Some(game) = waiting.pop(group[0].seconds()) {
+                steps.push(Step {
+                    day,
+                    game,
+                    learn: true,
+                });
+            }
             for g in group {
                 let Some(result) = g.result else { continue };
-                let target = g.scored()
+                if g.settled().is_some()
                     && (levels.is_empty() || levels.contains(&g.level))
-                    && (!priced || g.rating.price.is_some());
-                if target {
-                    dates.push(day);
+                    && (!priced || g.rating.price.is_some())
+                {
+                    steps.push(Step {
+                        day,
+                        game: games.len(),
+                        learn: false,
+                    });
                 }
+                waiting.push(g.available(data.cfg.lag), games.len());
                 games.push(Game {
                     row: g.rating,
                     result,
-                    target,
                 });
             }
-            ends.push((day, games.len()));
         }
+        let dates: Vec<_> = steps.iter().filter(|s| !s.learn).map(|s| s.day).collect();
         let warm = *dates
             .get(dates.len() / 6)
             .ok_or_else(|| JsonError("no target games".into()))?;
@@ -70,7 +87,7 @@ impl Training {
             sport,
             layout: data.layouts.remove(&sport).unwrap(),
             games,
-            ends,
+            steps,
             warm,
             check: check.unwrap_or(u64::MAX),
         })
@@ -84,39 +101,27 @@ impl Training {
         mut score: impl FnMut(u64, f64),
     ) -> Result<(), JsonError> {
         let mut model = Model::new(Settings::parse(self.sport, settings)?, &self.layout);
-        let mut start = 0;
-        for &(day, end) in &self.ends {
-            if day >= until {
-                break;
-            }
-            let group = &self.games[start..end];
-            if day >= from {
-                for game in group.iter().filter(|g| g.target) {
-                    let p = model.predict(&game.row).as_array()[game.result.index()];
-                    if !p.is_finite() {
-                        return Err(JsonError("invalid forecast".into()));
-                    }
-                    score(day, -p.max(1e-12).ln());
-                }
-            }
-            for game in group {
+        for step in self.steps.iter().take_while(|s| s.day < until) {
+            let game = &self.games[step.game];
+            if step.learn {
                 model.update(&game.row, game.result);
+            } else if step.day >= from {
+                let p = model.predict(&game.row).as_array()[game.result.index()];
+                if !p.is_finite() {
+                    return Err(JsonError("invalid forecast".into()));
+                }
+                score(step.day, -p.max(1e-12).ln());
             }
-            start = end;
         }
         Ok(())
     }
 
     pub fn fit_games(&self) -> usize {
-        let mut start = 0;
-        let mut count = 0;
-        for &(day, end) in &self.ends {
-            if (self.warm..self.check).contains(&day) {
-                count += self.games[start..end].iter().filter(|g| g.target).count();
-            }
-            start = end;
-        }
-        count
+        let fit = self.warm..self.check;
+        self.steps
+            .iter()
+            .filter(|s| !s.learn && fit.contains(&s.day))
+            .count()
     }
 
     pub fn fit_loss(&self, settings: &[(&str, JsonValue)]) -> f64 {
@@ -145,9 +150,9 @@ impl Training {
         self.replay(new, self.check, u64::MAX, |day, loss| {
             difference.add(day, loss - before.next().unwrap());
         })?;
-        let mean = difference
-            .mean()
-            .ok_or_else(|| JsonError("no games in the check years".into()))?;
-        Ok((difference.count, mean, difference.interval(42).unwrap()))
+        let (Some(mean), Some(interval)) = (difference.mean(), difference.interval(42)) else {
+            return Err(JsonError("the check years need games on two days".into()));
+        };
+        Ok((difference.count, mean, interval))
     }
 }

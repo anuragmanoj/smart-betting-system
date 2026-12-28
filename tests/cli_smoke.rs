@@ -103,6 +103,17 @@ fn cli_rejects_live_mode_malformed_json_and_unknown_cmd() {
     assert!(!ok);
     assert!(stderr.contains("simulation-only"));
 
+    let fair_payload = r#"{
+        "config": {"mode":"virtual_only","kelly_fraction":0.25,"max_stake_pct":0.05,"initial_bankroll":1000},
+        "events": [
+            {"probs":{"home":0.7,"draw":0.2,"away":0.1},"odds":{"home":2.5,"draw":5.0,"away":10.0},
+             "odds_kind":"fair","outcome":"home"}
+        ]
+    }"#;
+    let (ok, _, stderr) = run_cli("simulate", fair_payload);
+    assert!(!ok);
+    assert!(stderr.contains("margin-free"));
+
     let (ok, _, stderr) = run_cli("fit", "{not json");
     assert!(!ok);
     assert!(stderr.contains("json error"));

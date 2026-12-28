@@ -659,6 +659,11 @@ pub fn decode_sim_events(val: &JsonValue) -> Result<Vec<SimEvent>, JsonError> {
             draw: req(p_obj, "draw")?.as_f64()?,
             away: req(p_obj, "away")?.as_f64()?,
         };
+        if let Some(JsonValue::String(kind)) = obj.get("odds_kind") {
+            if kind == "fair" {
+                return Err(JsonError("margin-free prices cannot fund a bet".into()));
+            }
+        }
         let o_obj = req(obj, "odds")?.as_object()?;
         let odds = MarketOdds {
             home: req(o_obj, "home")?.as_f64()?,
