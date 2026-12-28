@@ -282,7 +282,23 @@ fn game<'a>(
         _ => return Err(JsonError("home_games and away_games must be paired".into())),
     };
     let names = names.entry(sport).or_default();
+    let fair_only = match obj.get("odds_kind") {
+        None | Some(Value::Null) => false,
+        Some(v) => match v.as_str()? {
+            "fair" => true,
+            "opening" | "closing" | "unknown" => false,
+            _ => return Err(JsonError("invalid odds_kind".into())),
+        },
+    };
+    let quoted = |names| market(obj, sport, names, cfg.extended);
+    let close = quoted(["odds_home", "odds_draw", "odds_away"])?;
+    let open = quoted(["open_home", "open_draw", "open_away"])?;
+    let best = quoted(["best_home", "best_draw", "best_away"])?;
     let rating = Row {
+        price: close.or(open).map(|m| {
+            let logit = |p: f64| (p / (1. - p)).ln();
+            (logit(m.fair.home) - logit(m.fair.away)) * 3_f64.sqrt() / (2. * std::f64::consts::PI)
+        }),
         day: day as i64,
         teams: [home, away].map(|team| names.id("team", pool, team)),
         leads: [context("home_lead")?, context("away_lead")?]
@@ -298,32 +314,6 @@ fn game<'a>(
         soccer: sport == Sport::Soccer,
         margin,
     };
-    let fair_only = match obj.get("odds_kind") {
-        None | Some(Value::Null) => false,
-        Some(v) => match v.as_str()? {
-            "fair" => true,
-            "opening" | "closing" | "unknown" => false,
-            _ => return Err(JsonError("invalid odds_kind".into())),
-        },
-    };
-    let close = market(
-        obj,
-        sport,
-        ["odds_home", "odds_draw", "odds_away"],
-        cfg.extended,
-    )?;
-    let open = market(
-        obj,
-        sport,
-        ["open_home", "open_draw", "open_away"],
-        cfg.extended,
-    )?;
-    let best = market(
-        obj,
-        sport,
-        ["best_home", "best_draw", "best_away"],
-        cfg.extended,
-    )?;
     let offered = match cfg.bet_at {
         BetAt::Close => close,
         BetAt::Open => open,

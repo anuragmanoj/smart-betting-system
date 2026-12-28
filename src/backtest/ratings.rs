@@ -53,6 +53,8 @@ pub(super) struct Row {
     pub atp_slam: bool,
     pub soccer: bool,
     pub margin: f64,
+    /// Closing price as an expected margin in units of game noise, known only afterwards.
+    pub price: Option<f64>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -169,7 +171,7 @@ impl Model {
         // Recompute at settlement: earlier updates in this group may have changed a strength.
         let mut parts = [(0, 0., Strength::default()); 8];
         let mut count = 0;
-        let (margin, variance) = self.expected(row, |id, sign, part| {
+        let (margin, _) = self.expected(row, |id, sign, part| {
             parts[count] = (id, sign, part);
             count += 1;
         });
@@ -180,10 +182,32 @@ impl Model {
             .powf(self.settings.power)
             .copysign(row.margin)
             + self.settings.win_bonus * won;
-        let surprise = (observed - margin) / variance;
-        for &(id, sign, mut part) in &parts[..count] {
-            part.mean += sign * part.variance * surprise;
-            part.variance -= part.variance * part.variance / variance;
+        let s = &self.settings;
+        let parts = &mut parts[..count];
+        let sum = |parts: &[(usize, f64, Strength)]| {
+            parts
+                .iter()
+                .fold((0., 0.), |(mean, variance), (_, sign, part)| {
+                    (mean + sign * part.mean, variance + part.variance)
+                })
+        };
+        let rest = margin - sum(parts).0;
+        // The closing price sums up more than one result can show, so learn from it first.
+        let price = row.price.filter(|_| s.price.0 > 0.).map(|z| {
+            (
+                z * s.price.1 * s.noise_variance.sqrt(),
+                s.price.0 * s.price.0,
+            )
+        });
+        for (seen, noise) in price.into_iter().chain([(observed, s.noise_variance)]) {
+            let (mean, spread) = sum(parts);
+            let surprise = (seen - rest - mean) / (spread + noise);
+            for (_, sign, part) in parts.iter_mut() {
+                part.mean += *sign * part.variance * surprise;
+                part.variance -= part.variance * part.variance / (spread + noise);
+            }
+        }
+        for &mut (id, _, part) in parts {
             self.state[id] = Some(part);
         }
     }

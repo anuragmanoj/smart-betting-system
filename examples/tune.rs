@@ -13,8 +13,6 @@ type Settings = Vec<Setting>;
 
 // Smaller gains are noise, and chasing them lets a setting drift without limit.
 const MIN_GAIN: f64 = 0.00005;
-// An optional part of the model has to earn more than a changed number.
-const PART_GAIN: f64 = 0.0002;
 
 fn check_from(sport: Sport) -> &'static str {
     match sport {
@@ -27,39 +25,58 @@ fn check_from(sport: Sport) -> &'static str {
     }
 }
 
+// Parts a sport may add, in the order they are tried.
 fn optional(sport: Sport) -> Settings {
-    let kind = |spread, drift, kept| {
-        Value::Array(vec![
-            Value::Number(spread),
-            Value::Number(drift),
-            Value::Number(kept),
-        ])
-    };
+    let list = |items: &[f64]| Value::Array(items.iter().map(|&v| Value::Number(v)).collect());
+    let one = Value::Number;
     match sport {
         Sport::AmericanFootball => vec![
-            ("team_home", kind(1., 0., 1.)),
-            ("league_home", kind(0.5, 0.0005, 1.)),
-            (
-                "rested",
-                Value::Array(vec![Value::UInt(12), Value::Number(0.5)]),
-            ),
+            ("price", list(&[4., 1.])),
+            ("team_home", list(&[1., 0., 1.])),
+            ("league_home", list(&[0.5, 0.0005, 1.])),
+            ("rested", Value::Array(vec![Value::UInt(12), one(0.5)])),
+            ("win_bonus", one(2.)),
+            ("power", one(1.)),
+            ("playoff_scale", one(1.)),
         ],
         Sport::Basketball => vec![
-            ("team_home", kind(1., 0.001, 0.9)),
-            ("league_home", kind(0.5, 0.0005, 1.)),
+            ("price", list(&[4., 1.])),
+            ("team_home", list(&[1., 0.001, 0.9])),
+            ("league_home", list(&[0.5, 0.0005, 1.])),
+            ("rested", Value::Array(vec![Value::UInt(3), one(0.3)])),
+            ("win_bonus", one(2.)),
+            ("power", one(1.)),
+            ("playoff_scale", one(1.)),
         ],
-        Sport::IceHockey | Sport::Baseball => vec![
-            ("team_home", kind(0.1, 0.00001, 0.9)),
-            ("league_home", kind(0.05, 0.000005, 1.)),
+        Sport::IceHockey => vec![
+            ("price", list(&[0.7, 1.])),
+            ("team_home", list(&[0.1, 0.00001, 0.9])),
+            ("league_home", list(&[0.05, 0.000005, 1.])),
+            ("rested", Value::Array(vec![Value::UInt(3), one(0.05)])),
+            ("win_bonus", one(0.3)),
+            ("power", one(1.)),
+            ("playoff_scale", one(1.)),
+        ],
+        Sport::Baseball => vec![
+            ("price", list(&[1.5, 1.])),
+            ("team_home", list(&[0.1, 0.00001, 0.9])),
+            ("league_home", list(&[0.05, 0.000005, 1.])),
+            ("win_bonus", one(0.5)),
+            ("power", one(1.)),
+            ("playoff_scale", one(1.)),
         ],
         Sport::Soccer => vec![
-            ("team_home", kind(0.15, 0.00005, 0.9)),
-            ("league_home", kind(0.1, 0.00002, 1.)),
+            ("price", list(&[0.5, 1.])),
+            ("team_home", list(&[0.15, 0.00005, 0.9])),
+            ("league_home", list(&[0.1, 0.00002, 1.])),
+            ("win_bonus", one(0.2)),
+            ("power", one(1.)),
         ],
-        Sport::Tennis => vec![],
+        Sport::Tennis => vec![("price", list(&[0.2, 1.])), ("power", one(1.))],
         Sport::Cricket => vec![
-            ("team_home", kind(8., 0., 1.)),
-            ("win_bonus", Value::Number(10.)),
+            ("team_home", list(&[8., 0., 1.])),
+            ("win_bonus", one(10.)),
+            ("power", one(1.)),
         ],
     }
 }
@@ -152,27 +169,39 @@ fn search(data: &Training, name: &str, mut settings: Settings) -> (Settings, f64
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let args: Vec<_> = env::args().skip(1).collect();
-    let (all, args) = match args.split_last() {
-        Some((flag, rest)) if flag == "--all" => (true, rest),
-        _ => (false, args.as_slice()),
-    };
-    let [name, path, out] = args else {
-        return Err("usage: tune <sport> <games.json> <out.json> [--all]".into());
+    let mut args: Vec<_> = env::args().skip(1).collect();
+    let all = args
+        .iter()
+        .position(|a| a == "--all")
+        .map(|i| args.remove(i));
+    let all = all.is_some();
+    let (name, path, out, levels) = match args.as_slice() {
+        [name, path, out] => (name, path, out, Vec::new()),
+        [name, path, out, levels] => (name, path, out, levels.split(',').collect()),
+        _ => {
+            return Err("usage: tune <sport> <games.json> <out.json> [level,level] [--all]".into())
+        }
     };
     let sport = Sport::parse(name).ok_or("unrecognized sport")?;
     let input = parse_json(&fs::read_to_string(path)?)?;
-    let data = Training::new(&input, sport, (!all).then(|| check_from(sport)))?;
+    let data = Training::new(&input, sport, &levels, (!all).then(|| check_from(sport)))?;
     drop(input);
     let start = starting_settings(sport);
+    // Bayesian information criterion: what each extra number must add to the log
+    // likelihood. One unit would let luck through, because several parts are tried.
+    let games = data.fit_games() as f64;
+    let needed = 0.5 * games.ln();
     let (mut tuned, mut best) = search(&data, name, start.clone());
     for (key, value) in optional(sport) {
         let mut trial = tuned.clone();
         trial.push((key, value));
+        let size = paths(&trial).len() - paths(&tuned).len();
         let (candidate, score) = search(&data, name, trial);
-        let gain = best - score;
-        println!("{name}: optional {key}: fit gain {gain:+.5}");
-        if gain > PART_GAIN {
+        let gain = (best - score) * games / size as f64;
+        println!(
+            "{name}: optional {key}: log likelihood gain per number {gain:+.2}, needed {needed:.2}"
+        );
+        if gain > needed {
             tuned = candidate;
             best = score;
         }

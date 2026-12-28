@@ -35,7 +35,7 @@ def main() -> None:
     previous, paired = [], {}
     failed = False
     for lag in (0, 5):
-        rows = harness.walk(Model(**START[sport]), games, lag_hours=lag)
+        rows = harness.walk(Model(**START[sport], price=(0.2 * START[sport]["noise"], 1.1)), games, lag_hours=lag)
         if not rows:
             raise ValueError("no finished games to compare")
         # Date-only schedules can produce identical inputs to every expensive refit.
@@ -46,7 +46,10 @@ def main() -> None:
             }
             previous = rows
 
-        config = dict(model="ratings", report_blend=True, include_predictions=True, result_lag_hours=lag)
+        ratings = {sport: {"price": [0.2 * START[sport]["noise"], 1.1]}}
+        config = dict(
+            model="ratings", ratings=ratings, report_blend=True, include_predictions=True, result_lag_hours=lag
+        )
         payload = json.dumps({"games": games, "config": config}, separators=(",", ":"), ensure_ascii=False)
         start = time.perf_counter()
         output = subprocess.check_output([BINARY, "backtest"], input=payload.encode())

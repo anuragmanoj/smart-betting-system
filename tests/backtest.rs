@@ -504,8 +504,8 @@ fn blend_refits_only_on_earlier_utc_days_including_before_score_from() {
         obj(obj(obj(r, "by_sport"), "tennis"), "blend_weights")
     }
     assert_eq!(weights(&before), weights(&after));
-    close(number(weights(&before), "model"), -0.017720870060131184);
-    close(number(weights(&before), "market"), -1.1399624712375938);
+    close(number(weights(&before), "model"), 0.0006352408620032146);
+    close(number(weights(&before), "market"), 0.7815300596704953);
     assert!(!obj(&before, "overall").contains_key("blend_weights"));
 }
 
@@ -644,7 +644,7 @@ fn tuning_warms_on_target_dates_and_never_fits_on_check_results() {
         .collect();
     let prepare = |rows: &[String]| {
         let input = parse_json(&format!(r#"{{"games":[{}]}}"#, rows.join(","))).unwrap();
-        Training::new(&input, Sport::Tennis, Some("2024-01-07")).unwrap()
+        Training::new(&input, Sport::Tennis, &["tour"], Some("2024-01-07")).unwrap()
     };
     let data = prepare(&rows);
     let settings = starting_settings(Sport::Tennis);
@@ -759,4 +759,41 @@ fn delayed_settlements_split_in_time_but_keep_one_betting_block() {
     // The timed loss settles at 17:00, before the midnight win.
     close(number(s, "max_drawdown"), 0.05);
     assert_eq!(s["roi_ci95"], JsonValue::Null);
+}
+
+#[test]
+fn a_closing_price_teaches_later_games_and_never_its_own_forecast() {
+    let config = r#","model":"ratings","ratings":{"tennis":{"price":[0.2,1]}}"#;
+    let with_price = |home: &str, away: &str| {
+        let first = game(1, "01-01T12:00", "home")
+            .replace(r#""odds_home":3"#, &format!(r#""odds_home":{home}"#))
+            .replace(r#""odds_away":1.5"#, &format!(r#""odds_away":{away}"#));
+        homes(&[first, game(2, "01-02T12:00", "home")], config)
+    };
+    let (outsider, favourite) = (with_price("3", "1.5"), with_price("1.5", "3"));
+    close(outsider[0], favourite[0]);
+    assert!(outsider[1] < favourite[1]);
+    // Without a price only the result is left to learn from.
+    let unpriced = with_price("null", "null");
+    assert!(outsider[1] < unpriced[1]);
+    // Under a delay the price waits together with the result.
+    let late = format!(r#"{config},"result_lag_hours":36"#);
+    let games = [
+        game(1, "01-01T12:00", "home"),
+        game(2, "01-02T12:00", "home"),
+    ];
+    close(homes(&games, &late)[1], outsider[0]);
+    // The setting is optional, and nonsense is refused.
+    let ignored = homes(
+        &games,
+        r#","model":"ratings","ratings":{"tennis":{"price":[0,1]}}"#,
+    );
+    close(
+        ignored[1],
+        homes(&games, r#","model":"ratings","ratings":{"tennis":{}}"#)[1],
+    );
+    for bad in ["[0.2]", "[-1,1]", "[0.2,-1]", "0.2"] {
+        let config = format!(r#""model":"ratings","ratings":{{"tennis":{{"price":{bad}}}}}"#);
+        assert!(!invoke(&games, &config).status.success(), "{bad}");
+    }
 }

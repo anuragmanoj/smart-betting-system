@@ -3,11 +3,11 @@
 A model is a class named Model with two methods:
 
     predict(game) -> (home, draw, away)   probabilities, draw is 0 in two-way sports
-    update(game)                          the same game, now with its score, its result
-                                          and "predicted", the forecast made before it
+    update(game)                          the same game, now with its score, its result,
+                                          "predicted", the forecast made before it, and
+                                          "closing", its last market probabilities
 
-predict only ever receives facts known before the start. Odds are never passed to
-a model. Games that start together, or on the same UTC date when any start time
+predict only ever receives facts known before the start, and never a price. Games that start together, or on the same UTC date when any start time
 that day is unknown, are all predicted before any of them reaches update.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ PREGAME = (
     "stage", "venue", "home_lead", "away_lead", "pool", "tier", "level", "surface",
 )
 AFTER = ("home_score", "away_score", "home_games", "away_games", "result")
-PULL, MIN_PAST, REFIT_DAYS = 20.0, 200, 30
+PULL, MIN_PAST, REFIT_DAYS = 400.0, 200, 30
 OUTCOMES = ("home", "draw", "away")
 Game = dict[str, Any]
 Probs = tuple[float, float, float]
@@ -55,7 +55,8 @@ def pregame(game: Game) -> Game:
 
 def settled(game: Game, before: Game) -> Game:
     """What a model may learn once the game is over."""
-    return {**before, **{k: game[k] for k in AFTER if k in game}}
+    closing = market(game) or market({**game, **{f"odds_{o}": game.get(f"open_{o}") for o in OUTCOMES}})
+    return {**before, **{k: game[k] for k in AFTER if k in game}, "closing": closing}
 
 
 def seconds(game: Game) -> float:
@@ -122,7 +123,8 @@ def pool(own: Probs, other: Probs, a: float, b: float) -> Probs:
 def fit_pool(rows: list[tuple[int, Probs, Probs]], a: float, b: float, *, free_a: bool = True) -> tuple[float, float]:
     """Best a and b for past games (outcome, model, market), pulled towards 0 and 1.
 
-    PULL is worth roughly 170 games of evidence, so a short history changes little.
+    PULL equals a prior spread of 0.05 on each weight: a closing market is nearly
+    right, so a larger correction needs thousands of games behind it.
     """
     for _ in range(20):
         gradient, hessian = [PULL * a, PULL * (b - 1)], [PULL, 0.0, PULL]

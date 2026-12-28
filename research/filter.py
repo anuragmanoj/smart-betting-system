@@ -3,7 +3,8 @@
 Each side of a game is a sum of strengths: the team, its named starter, the
 player on this surface, the league's home advantage and so on. A strength has a
 mean and a variance, both in units of the (compressed) score margin. The less we
-know about a strength, the more a result moves it. Between games a strength
+know about a strength, the more a result moves it. The closing price of a finished
+game is a second look at the same margin, usually a sharper one. Between games a strength
 becomes less certain, and after a long break it also slides back to its start.
 """
 from __future__ import annotations
@@ -43,6 +44,7 @@ class Model:
         tier_gap: float = 0.0,
         level_start: dict[str, float] | None = None,
         break_days: int = 60,
+        price: tuple[float, float] = (0.0, 1.0),
     ) -> None:
         self.__dict__.update({k: v for k, v in locals().items() if k != "self"})
         self.level_start = level_start or {}
@@ -121,10 +123,22 @@ class Model:
 
     def update(self, game: Game) -> None:
         day = self._day(game)
-        now, margin, variance = self._expected(game, day)
-        surprise = (self._observed(game) - margin) / variance
-        for sign, key, mean, own, start in now:
-            self.state[key] = [mean + sign * own * surprise, own - own * own / variance, day, start]
+        now, margin, _ = self._expected(game, day)
+        rest = margin - sum(sign * mean for sign, _, mean, _, _ in now)
+        seen = [(self._observed(game), self.noise)]
+        spread, scale = self.price
+        if spread and game.get("closing"):
+            home, _, away = game["closing"]
+            gap = math.log(home / (1 - home)) - math.log(away / (1 - away))
+            # Learn from the price first: it sums up more than one result can show.
+            seen.insert(0, (gap * math.sqrt(3) / (2 * math.pi) * scale * self.noise, spread))
+        for observed, noise in seen:
+            total = sum(own for _, _, _, own, _ in now) + noise * noise
+            surprise = (observed - rest - sum(sign * mean for sign, _, mean, _, _ in now)) / total
+            now = [(sign, key, mean + sign * own * surprise, own - own * own / total, start)
+                   for sign, key, mean, own, start in now]
+        for _, key, mean, own, start in now:
+            self.state[key] = [mean, own, day, start]
         pool = game.get("pool", game["league"])
         for side in ("home", "away"):
             self.last_played[(pool, game[side])] = day

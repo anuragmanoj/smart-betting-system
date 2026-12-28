@@ -91,6 +91,8 @@ pub(super) struct Settings {
     pub slam_scale: f64,
     pub tier_gap: f64,
     pub level_start: BTreeMap<String, f64>,
+    /// Spread of a closing price around the true margin (0 ignores prices) and its scale.
+    pub price: (f64, f64),
     pub break_days: i64,
 }
 
@@ -123,6 +125,7 @@ impl Settings {
             slam_scale: 1.,
             tier_gap: 0.,
             level_start: BTreeMap::new(),
+            price: (0., 1.),
             break_days: 60,
         };
         for (name, value) in entries {
@@ -198,6 +201,12 @@ impl Settings {
                         self.level_start.insert(level.clone(), value.as_f64()?);
                     }
                 }
+            }
+            "price" => {
+                let [noise, scale] = v.as_array()? else {
+                    return Err(invalid());
+                };
+                self.price = (nonnegative(noise)?, nonnegative(scale)?);
             }
             "break_days" => {
                 self.break_days = days(v)?;

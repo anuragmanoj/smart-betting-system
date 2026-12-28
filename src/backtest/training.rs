@@ -24,7 +24,12 @@ pub struct Training {
 
 impl Training {
     /// Games from the `check` day onwards never enter `fit_loss`. Without it, all do.
-    pub fn new(input: &JsonValue, sport: Sport, check: Option<&str>) -> Result<Self, JsonError> {
+    pub fn new(
+        input: &JsonValue,
+        sport: Sport,
+        levels: &[&str],
+        check: Option<&str>,
+    ) -> Result<Self, JsonError> {
         let mut data = json::decode(input)?;
         let check = check.map(json::date).transpose()?;
         if data.layouts.len() != 1 || !data.layouts.contains_key(&sport) {
@@ -37,9 +42,7 @@ impl Training {
             let day = group[0].day();
             for g in group {
                 let Some(result) = g.result else { continue };
-                let target = g.scored()
-                    && (sport != Sport::Tennis
-                        || matches!(g.level, "grand_slam" | "masters" | "tour"));
+                let target = g.scored() && (levels.is_empty() || levels.contains(&g.level));
                 if target {
                     dates.push(day);
                 }
@@ -98,6 +101,18 @@ impl Training {
             start = end;
         }
         Ok(())
+    }
+
+    pub fn fit_games(&self) -> usize {
+        let mut start = 0;
+        let mut count = 0;
+        for &(day, end) in &self.ends {
+            if (self.warm..self.check).contains(&day) {
+                count += self.games[start..end].iter().filter(|g| g.target).count();
+            }
+            start = end;
+        }
+        count
     }
 
     pub fn fit_loss(&self, settings: &[(&str, JsonValue)]) -> f64 {

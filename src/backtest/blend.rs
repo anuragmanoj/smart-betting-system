@@ -5,7 +5,9 @@ use std::collections::VecDeque;
 use super::Game;
 use crate::OutcomeProbs;
 
-const PULL: f64 = 20.;
+// A closing market is nearly right. This pull equals a prior spread of 0.05 on each
+// weight, so a larger correction needs thousands of games behind it.
+const PULL: f64 = 400.;
 const MIN_PAST: usize = 200;
 const REFIT_DAYS: u64 = 30;
 
