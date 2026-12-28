@@ -192,6 +192,13 @@ def parse_nflverse_csv(csv_text: str, seasons: set[int]) -> list[dict[str, Any]]
                 odds_kind=odds_kind,
                 source="nflverse",
                 time_known=time_known,
+                context={
+                    "local_date": gameday,
+                    "stage": "regular" if (row.get("game_type") or "REG").strip() == "REG" else "playoff",
+                    "venue": row.get("stadium_id"),
+                    "home_lead": row.get("home_qb_id"),
+                    "away_lead": row.get("away_qb_id"),
+                },
             )
         )
     return sort_and_validate_games(games)
@@ -339,6 +346,8 @@ def parse_hoopr_nba_csv(csv_text: str, seasons: set[int]) -> list[dict[str, Any]
             continue
         if home.upper() == "TBD" or away.upper() == "TBD":
             continue
+        if (row.get("type_abbreviation") or "").strip().upper() == "ALLSTAR":
+            continue
 
         raw_ts = (row.get("start_date") or row.get("date") or "").strip()
         if not raw_ts:
@@ -377,6 +386,10 @@ def parse_hoopr_nba_csv(csv_text: str, seasons: set[int]) -> list[dict[str, Any]
                 result=result,
                 source="hoopr_nba",
                 time_known=time_known,
+                context={
+                    "local_date": (row.get("game_date") or "").strip()[:10],
+                    "stage": "regular" if (row.get("season_type") or "2").strip() == "2" else "playoff",
+                },
             )
         )
     return sort_and_validate_games(games)
@@ -438,6 +451,10 @@ def parse_neil_paine_nhl_csv(csv_text: str, seasons: set[int]) -> list[dict[str,
                 result=result,
                 source="neil_paine_nhl",
                 time_known=False,
+                context={
+                    "local_date": date_str,
+                    "stage": "playoff" if (row.get("playoff") or "").strip() == "1" else "regular",
+                },
             )
         )
     return sort_and_validate_games(games)
@@ -502,6 +519,12 @@ def parse_retrosheet_gamelog_text(text: str, seasons: set[int] | None = None) ->
                 result=result,
                 source="retrosheet",
                 time_known=False,
+                context={
+                    "local_date": date_iso,
+                    "stage": "regular",
+                    "away_lead": row[101] if len(row) > 104 else None,
+                    "home_lead": row[103] if len(row) > 104 else None,
+                },
             )
         )
     return sort_and_validate_games(games)
@@ -560,12 +583,10 @@ def parse_cricsheet_match_json(
     if not home or not away:
         return None
 
-    event_obj = info.get("event")
-    league = default_league
-    if isinstance(event_obj, dict) and event_obj.get("name"):
-        league = str(event_obj["name"]).strip()
-    elif info.get("match_type"):
-        league = str(info["match_type"]).strip()
+    # Men's and women's sides share a name, and a tour lasts only a few games,
+    # so the competition is the format plus the gender, never the tour name.
+    gender = str(info.get("gender") or "").strip().lower()
+    league = f"{default_league} women" if gender == "female" else default_league
 
     innings = doc.get("innings")
     runs_by_team: dict[str, int] = {home: 0, away: 0}
@@ -627,6 +648,7 @@ def parse_cricsheet_match_json(
         result=result,
         source="cricsheet",
         time_known=False,
+        context={"local_date": first_date, "venue": str(info.get("venue") or "").split(",")[0]},
     )
 
 
@@ -800,6 +822,7 @@ def parse_pinnacle_csv(csv_text: str, *, sport: str, seasons: set[int]) -> list[
         neutral = False
         if sport == "tennis":
             neutral = True
+            first_listed = home
             home, away, home_score, away_score, odds_home, odds_away, result = order_tennis_match(
                 seed_key=f"{start_utc}|{league}",
                 player1=home,
@@ -810,6 +833,10 @@ def parse_pinnacle_csv(csv_text: str, *, sport: str, seasons: set[int]) -> list[
                 odds2=odds_away,
                 result12=result,
             )
+            if home != first_listed:
+                open_h, open_a = open_a, open_h
+        if open_h is None or open_a is None:
+            open_h = open_d = open_a = None
 
         games.append(
             make_game(
@@ -829,6 +856,12 @@ def parse_pinnacle_csv(csv_text: str, *, sport: str, seasons: set[int]) -> list[
                 odds_kind=odds_kind,
                 source="pinnacle",
                 time_known=time_known,
+                context={
+                    "local_date": date_str,
+                    "open_home": open_h,
+                    "open_draw": open_d,
+                    "open_away": open_a,
+                },
             )
         )
     return sort_and_validate_games(games)

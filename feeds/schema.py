@@ -47,6 +47,11 @@ VALID_RESULTS: frozenset[str | None] = frozenset({"home", "away", "draw", None})
 VALID_ODDS_KINDS: frozenset[str | None] = frozenset({"closing", "opening", "unknown", None})
 UTC_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 
+# Facts known before a game starts. Each is written only when a source has it.
+VALID_STAGES: frozenset[str] = frozenset({"regular", "playoff"})
+CONTEXT_TEXT_FIELDS: tuple[str, ...] = ("local_date", "stage", "venue", "home_lead", "away_lead")
+OPENING_ODDS_FIELDS: tuple[str, ...] = ("open_home", "open_draw", "open_away")
+
 
 def normalize_sport(raw: str) -> str:
     key = raw.strip().lower().replace(" ", "_")
@@ -256,6 +261,7 @@ def make_game(
     odds_kind: str | None = None,
     source: str,
     time_known: bool = True,
+    context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     has_any_odds = any(x is not None for x in (odds_home, odds_draw, odds_away))
     resolved_odds_kind = odds_kind if has_any_odds else None
@@ -280,6 +286,12 @@ def make_game(
     }
     if not time_known:
         record["time_known"] = False
+    for name, value in (context or {}).items():
+        if name not in CONTEXT_TEXT_FIELDS and name not in OPENING_ODDS_FIELDS:
+            raise ValueError(f"Unknown context field {name!r}")
+        value = value.strip() if isinstance(value, str) else value
+        if value not in (None, ""):
+            record[name] = value
     validate_game(record)
     return record
 
@@ -316,6 +328,18 @@ def validate_game(game: dict[str, Any]) -> None:
         raise ValueError(f"Invalid odds_kind: {okind!r}")
     if not has_odds and okind is not None:
         raise ValueError("odds_kind must be null when all odds fields are null")
+    for name in CONTEXT_TEXT_FIELDS:
+        if name in game and (not isinstance(game[name], str) or not game[name].strip()):
+            raise ValueError(f"Field {name!r} must be a non-empty string when present")
+    if game.get("stage", "regular") not in VALID_STAGES:
+        raise ValueError(f"Invalid stage: {game['stage']!r}")
+    if "local_date" in game:
+        dt.date.fromisoformat(game["local_date"])
+    for name in OPENING_ODDS_FIELDS:
+        if name in game:
+            od = game[name]
+            if isinstance(od, bool) or not isinstance(od, (int, float)) or not math.isfinite(od) or od <= 1.0:
+                raise ValueError(f"Field {name!r} must be decimal odds > 1 when present, got {od!r}")
 
 
 def sort_and_validate_games(games: list[dict[str, Any]]) -> list[dict[str, Any]]:
