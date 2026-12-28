@@ -107,8 +107,18 @@ impl Game<'_> {
         self.result != Some(Outcome::Draw) || self.sport == Sport::Soccer
     }
 
-    fn seconds(&self) -> f64 {
-        self.start as f64 - 62_135_596_800. // Unix epoch, as in the reference clock.
+    fn seconds(&self) -> i64 {
+        self.start as i64 - 62_135_596_800 // Unix epoch, as in the reference clock.
+    }
+
+    fn available(&self, lag: f64) -> i64 {
+        let delay = if !self.time_known && lag > 0. {
+            86400.
+        } else {
+            lag
+        };
+        // All group starts and daily cutoffs fall on whole seconds.
+        (self.seconds() as f64 + delay).ceil() as i64
     }
 }
 
@@ -151,7 +161,7 @@ fn groups<'a>(games: &'a [Game<'a>]) -> impl Iterator<Item = &'a [Game<'a>]> {
 struct Replay<'a> {
     leagues: BTreeMap<(Sport, &'a str), League<'a>>,
     ratings: BTreeMap<Sport, Model>,
-    waiting: VecDeque<(f64, &'a Game<'a>, Outcome, OutcomeProbs)>,
+    waiting: VecDeque<(i64, &'a Game<'a>, Outcome, OutcomeProbs)>,
     blends: BTreeMap<Sport, Blend>,
     by_sport: BTreeMap<Sport, Summary>,
     overall: Summary,
@@ -160,8 +170,11 @@ struct Replay<'a> {
 
 impl<'a> Replay<'a> {
     fn group(&mut self, games: &'a [Game<'a>], cfg: &Config) -> Result<(), DomainError> {
-        // Keep prediction order even when a later result would be available sooner.
         let now = games[0].seconds();
+        if cfg.lag > 0. {
+            self.release(now)?;
+        }
+        // Keep prediction order even when a later result would be available sooner.
         while self.waiting.front().is_some_and(|row| row.0 <= now) {
             let (_, game, result, p) = self.waiting.pop_front().unwrap();
             let league = self.leagues.get_mut(&(game.sport, game.league)).unwrap();
@@ -195,19 +208,14 @@ impl<'a> Replay<'a> {
             } else {
                 league.predict(game, cfg)
             };
-            let delay = if !game.time_known && cfg.lag > 0. {
-                86400.
-            } else {
-                cfg.lag
-            };
-            self.waiting
-                .push_back((game.seconds() + delay, game, result, p));
+            let available = game.available(cfg.lag);
+            self.waiting.push_back((available, game, result, p));
             if !eligible {
                 continue;
             }
             let pooled = game.market.filter(|_| cfg.report_blend).map(|market| {
                 let blend = self.blends.entry(game.sport).or_default();
-                blend.forecast(game.day(), p, market, game.scored().then_some(result))
+                blend.forecast(game, p, market, available)
             });
             if !counted || league.played < cfg.warmup_games {
                 continue;
@@ -236,6 +244,7 @@ impl<'a> Replay<'a> {
                     let payout = if index == result.index() { price } else { 0. };
                     summary.ledger.pending.push(Ticket {
                         fraction,
+                        available,
                         payout: game.scored().then_some(payout),
                     });
                     if cfg.extended && game.scored() {
@@ -251,9 +260,15 @@ impl<'a> Replay<'a> {
         }
 
         // One opening balance per ledger. No earlier row in this group can fund a bet.
-        self.overall.ledger.settle(&cfg.sim)?;
-        for summary in self.by_sport.values_mut() {
-            summary.ledger.settle(&cfg.sim)?;
+        for summary in self.by_sport.values_mut().chain([&mut self.overall]) {
+            summary.ledger.place(&cfg.sim, cfg.lag > 0.)?;
+        }
+        Ok(())
+    }
+
+    fn release(&mut self, now: i64) -> Result<(), DomainError> {
+        for summary in self.by_sport.values_mut().chain([&mut self.overall]) {
+            summary.ledger.release(now)?;
         }
         Ok(())
     }
@@ -288,5 +303,6 @@ pub fn run(input: &JsonValue) -> Result<JsonValue, JsonError> {
     for group in groups(&games) {
         replay.group(group, &cfg)?;
     }
+    replay.release(i64::MAX)?;
     Ok(json::encode(replay, &cfg))
 }

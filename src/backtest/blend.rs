@@ -1,6 +1,9 @@
 //! Walk-forward geometric pooling and its market-only baseline.
 
-use crate::{Outcome, OutcomeProbs};
+use std::collections::VecDeque;
+
+use super::Game;
+use crate::OutcomeProbs;
 
 const PULL: f64 = 20.;
 const MIN_PAST: usize = 200;
@@ -73,6 +76,7 @@ fn fit(past: &[(Logs, usize)], [mut a, mut b]: [f64; 2], free_a: bool) -> [f64; 
 
 pub(super) struct Blend {
     past: Vec<(Logs, usize)>,
+    waiting: VecDeque<(i64, Logs, usize)>,
     weights: [f64; 2],
     alone: [f64; 2],
     next_fit: u64,
@@ -82,6 +86,7 @@ impl Default for Blend {
     fn default() -> Self {
         Self {
             past: Vec::new(),
+            waiting: VecDeque::new(),
             weights: [0., 1.],
             alone: [0., 1.],
             next_fit: 0,
@@ -92,13 +97,20 @@ impl Default for Blend {
 impl Blend {
     pub fn forecast(
         &mut self,
-        day: u64,
+        game: &Game,
         own: OutcomeProbs,
         market: OutcomeProbs,
-        result: Option<Outcome>,
+        available: i64,
     ) -> (OutcomeProbs, OutcomeProbs) {
+        let day = game.day();
+        let result = game.result.filter(|_| game.scored());
         let (mut weights, mut alone) = (self.weights, self.alone);
         if day >= self.next_fit {
+            let midnight = game.seconds() - (game.start % 86400) as i64;
+            while self.waiting.front().is_some_and(|row| row.0 <= midnight) {
+                let (_, logs, outcome) = self.waiting.pop_front().unwrap();
+                self.past.push((logs, outcome));
+            }
             if self.past.len() >= MIN_PAST {
                 weights = fit(&self.past, weights, true);
                 alone = fit(&self.past, alone, false);
@@ -119,7 +131,7 @@ impl Blend {
             OutcomeProbs::from_array(row.pool(weights)),
         );
         if let Some(result) = result {
-            self.past.push((row, result.index()));
+            self.waiting.push_back((available, row, result.index()));
         }
         pair
     }

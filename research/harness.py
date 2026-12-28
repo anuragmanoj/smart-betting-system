@@ -149,14 +149,15 @@ def fit_pool(rows: list[tuple[int, Probs, Probs]], a: float, b: float, *, free_a
     return a, b
 
 
-def blend(rows: list[tuple[Game, Probs]]) -> list[tuple[Game, Probs, Probs, Probs, Probs]]:
+def blend(rows: list[tuple[Game, Probs]], lag_hours: float = 0) -> list[tuple[Game, Probs, Probs, Probs, Probs]]:
     """(game, model, market, recalibrated market, blend) for each priced, scored game.
 
-    The weights are refitted every REFIT_DAYS days, only on games of earlier UTC
-    days. The recalibrated market uses the same procedure without the model, so
+    Refits use only earlier games whose results were available by UTC midnight,
+    in prediction order. The recalibrated market uses the same fit without the model, so
     the blend beating it is what the model itself contributes.
     """
     result, past = [], []
+    waiting = collections.deque()
     weights, alone, next_fit = (0.0, 1.0), (0.0, 1.0), -math.inf
     by_day: dict[str, list] = {}
     for game, own in rows:
@@ -165,13 +166,17 @@ def blend(rows: list[tuple[Game, Probs]]) -> list[tuple[Game, Probs, Probs, Prob
             by_day.setdefault(game["start_utc"][:10], []).append((game, own, other))
     for day in sorted(by_day):
         today = dt.date.fromisoformat(day).toordinal()
+        midnight = dt.datetime.fromisoformat(day + "T00:00:00Z").timestamp()
+        while waiting and waiting[0][0] <= midnight:
+            past.append(waiting.popleft()[1])
         if len(past) >= MIN_PAST and today >= next_fit:
             weights = fit_pool(past, *weights)
             alone = fit_pool(past, *alone, free_a=False)
             next_fit = today + REFIT_DAYS
         for game, own, other in by_day[day]:
             result.append((game, own, other, pool(own, other, *alone), pool(own, other, *weights)))
-        past += [(OUTCOMES.index(g["result"]), own, other) for g, own, other in by_day[day]]
+            ready = available(game, lag_hours * 3600) if lag_hours else seconds(game)
+            waiting.append((ready, (OUTCOMES.index(game["result"]), own, other)))
     return result
 
 

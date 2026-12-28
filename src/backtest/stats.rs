@@ -1,5 +1,7 @@
 //! Proper scores and virtual bankroll accounting at settlement boundaries.
 
+use std::collections::BTreeMap;
+
 use crate::{DomainError, Outcome, OutcomeProbs, SimConfig};
 
 #[derive(Default)]
@@ -26,6 +28,7 @@ impl Scores {
 #[derive(Clone, Copy)]
 pub(super) struct Ticket {
     pub fraction: f64,
+    pub available: i64,
     /// Decimal price for a win, zero for a loss. A push only reserves exposure.
     pub payout: Option<f64>,
 }
@@ -59,10 +62,18 @@ impl Flow {
     }
 }
 
+struct OpenBet {
+    group: usize,
+    stake: f64,
+    payout: Option<f64>,
+}
+
 pub(super) struct Ledger {
     pub bets: u64,
     pub drawdown: f64,
     balance: f64,
+    reserved: f64,
+    open: BTreeMap<i64, Vec<OpenBet>>,
     peak: f64,
     total: Flow,
     groups: Vec<Flow>,
@@ -75,6 +86,8 @@ impl Ledger {
             bets: 0,
             drawdown: 0.,
             balance: initial,
+            reserved: 0.,
+            open: BTreeMap::new(),
             peak: initial,
             total: Flow::default(),
             groups: Vec::new(),
@@ -82,53 +95,113 @@ impl Ledger {
         }
     }
 
-    pub fn settle(&mut self, cfg: &SimConfig) -> Result<(), DomainError> {
+    pub fn place(&mut self, cfg: &SimConfig, delayed: bool) -> Result<(), DomainError> {
         if self.pending.is_empty() || self.balance == 0. {
             self.pending.clear();
             return Ok(());
         }
-        let exposure = |void| {
-            sum_fractions(
-                self.pending
-                    .iter()
-                    .filter(|bet| bet.payout.is_none() == void)
-                    .map(|bet| bet.fraction),
-            )
+        // A future push also ties up cash. Preserve the immediate ledger's
+        // separate sums for risk and refunds when there is no delay.
+        let (risk, exposure) = if delayed {
+            let all = sum_fractions(self.pending.iter().map(|t| t.fraction));
+            (all, all)
+        } else {
+            let fractions = |void| {
+                sum_fractions(
+                    self.pending
+                        .iter()
+                        .filter(|t| t.payout.is_none() == void)
+                        .map(|t| t.fraction),
+                )
+            };
+            let risk = fractions(false);
+            (risk, risk + fractions(true))
         };
-        let risk = exposure(false);
-        let divisor = (risk + exposure(true)).max(1.);
-        // Compute total risk once, so a fully allocated loss leaves exactly zero.
+        let divisor = exposure.max(1.);
+        // Debit once so a fully allocated group leaves exactly zero free.
         let staked = self.balance * (risk / divisor);
         let mut payout = 0.;
         for ticket in self.pending.drain(..) {
             let stake = self.balance * (ticket.fraction / divisor);
             cfg.validate_stake(stake, self.balance)?;
-            if let Some(price) = ticket.payout {
-                if stake == 0. && ticket.fraction > 0. {
+            if stake == 0. {
+                if ticket.fraction > 0. && (delayed || ticket.payout.is_some()) {
                     return Err(DomainError::InvalidParams("backtest stake underflow"));
                 }
-                if stake > 0. {
-                    self.bets += 1;
-                    payout += stake * price;
-                }
+                continue;
+            }
+            if delayed {
+                self.open
+                    .entry(ticket.available)
+                    .or_default()
+                    .push(OpenBet {
+                        group: self.groups.len(),
+                        stake,
+                        payout: ticket.payout,
+                    });
+            } else if let Some(price) = ticket.payout {
+                self.bets += 1;
+                payout += stake * price;
             }
         }
         if staked > 0. {
-            let group = Flow {
-                staked,
-                profit: payout - staked,
-            };
-            self.total.add(group);
-            self.groups.push(group);
-            let next = (self.balance - staked) + payout;
-            if !next.is_finite() || !self.total.profit.is_finite() || !self.total.staked.is_finite()
-            {
-                return Err(DomainError::InvalidParams("non-finite backtest settlement"));
+            self.balance -= staked;
+            if delayed {
+                self.reserved += staked;
+                self.groups.push(Flow::default());
+            } else {
+                let group = Flow {
+                    staked,
+                    profit: payout - staked,
+                };
+                self.total.add(group);
+                self.groups.push(group);
+                self.balance += payout;
+                self.mark_equity()?;
             }
-            self.balance = next;
-            self.peak = self.peak.max(self.balance);
-            self.drawdown = self.drawdown.max((self.peak - self.balance) / self.peak);
         }
+        Ok(())
+    }
+
+    pub fn release(&mut self, now: i64) -> Result<(), DomainError> {
+        // Mixed date-only and timed games can settle in a different order from placement.
+        while self
+            .open
+            .first_key_value()
+            .is_some_and(|(&time, _)| time <= now)
+        {
+            let (_, bets) = self.open.pop_first().unwrap();
+            for bet in bets {
+                self.reserved -= bet.stake;
+                let Some(price) = bet.payout else {
+                    self.balance += bet.stake;
+                    continue;
+                };
+                let payout = bet.stake * price;
+                self.balance += payout;
+                self.bets += 1;
+                let flow = Flow {
+                    staked: bet.stake,
+                    profit: payout - bet.stake,
+                };
+                self.groups[bet.group].add(flow);
+                self.total.add(flow);
+            }
+            if self.open.is_empty() {
+                self.reserved = 0.;
+            }
+            self.mark_equity()?;
+        }
+        Ok(())
+    }
+
+    fn mark_equity(&mut self) -> Result<(), DomainError> {
+        let equity = self.balance + self.reserved;
+        if !equity.is_finite() || !self.total.profit.is_finite() || !self.total.staked.is_finite() {
+            return Err(DomainError::InvalidParams("non-finite backtest settlement"));
+        }
+        self.peak = self.peak.max(equity);
+        self.drawdown = self.drawdown.max((self.peak - equity) / self.peak);
         Ok(())
     }
 
@@ -146,7 +219,14 @@ impl Ledger {
 
     /// Paired percentile bootstrap on realized (stake, profit) settlement blocks.
     pub fn interval(&self, seed: u64) -> Option<[f64; 2]> {
-        (self.groups.len() >= 2).then(|| interval(&self.groups, seed))
+        // A group containing only refunds has no realized stake.
+        let blocks: Vec<_> = self
+            .groups
+            .iter()
+            .copied()
+            .filter(|g| g.staked > 0.)
+            .collect();
+        (blocks.len() >= 2).then(|| interval(&blocks, seed))
     }
 }
 

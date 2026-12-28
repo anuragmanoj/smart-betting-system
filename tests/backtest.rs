@@ -663,3 +663,100 @@ fn tuning_warms_on_target_dates_and_never_fits_on_check_results() {
     close(changed.fit_loss(&settings), expected);
     assert_ne!(changed.compare(&settings, &other).unwrap().1, difference);
 }
+
+#[test]
+fn delayed_blend_freezes_the_available_history_at_utc_midnight() {
+    let mut rows: Vec<_> = (0..199).map(|i| game(i, "01-01T12:00", "home")).collect();
+    rows.push(game(199, "01-01T23:00", "home"));
+    rows.push(game(200, "01-02T15:00", "away"));
+    let weights = |rows: &[String], lag: u32| {
+        let cfg = format!(r#""report_blend":true,"result_lag_hours":{lag}"#);
+        let root = report(rows, &cfg);
+        obj(obj(&root, "by_sport"), "tennis")["blend_weights"].clone()
+    };
+    let delayed = weights(&rows, 5);
+    let immediate = weights(&rows, 0);
+    close(number(delayed.as_object().unwrap(), "market"), 1.);
+    rows[199] = game(199, "01-01T23:00", "away");
+    assert_eq!(weights(&rows, 5), delayed);
+    assert_ne!(weights(&rows, 0), immediate);
+    // A result available exactly at midnight is included in the fit.
+    rows[199] = game(199, "01-01T19:00", "home");
+    assert_eq!(weights(&rows, 5), immediate);
+}
+
+#[test]
+fn delayed_win_funds_only_later_groups_after_release() {
+    let cfg = r#""result_lag_hours":5"#;
+    let mut rows = [
+        game(1, "01-01T15:00", "home"),
+        game(2, "01-01T15:30", "away").replace("Tour", "Other"),
+        game(3, "01-01T21:00", "away").replace("Tour", "Third"),
+    ];
+    let before = report(&rows[..2], cfg);
+    let s = obj(&before, "overall");
+    close(number(s, "staked"), 50. + 47.5);
+    close(number(s, "profit"), 100. - 47.5);
+    close(number(s, "max_drawdown"), 47.5 / 1100.);
+    for (result, free) in [("home", 1052.5), ("away", 902.5)] {
+        rows[0] = game(1, "01-01T15:00", result);
+        let root = report(&rows, cfg);
+        for s in [obj(&root, "overall"), obj(obj(&root, "by_sport"), "tennis")] {
+            close(number(s, "staked"), 97.5 + 0.05 * free);
+        }
+    }
+}
+
+#[test]
+fn delayed_groups_cannot_spend_open_stakes_even_on_pushes() {
+    let cfg = r#""result_lag_hours":5,"kelly_fraction":1,"max_stake_pct":0.25"#;
+    let mut rows = vec![game(1, "01-01T15:00", "draw")];
+    rows.extend((2..=6).map(|i| game(i, "01-01T15:30", "away")));
+    rows.push(game(7, "01-01T16:00", "home"));
+    let root = report(&rows, cfg);
+    let s = obj(&root, "overall");
+    close(number(s, "bets"), 5.);
+    close(number(s, "staked"), 750.);
+    close(number(s, "profit"), -750.);
+    close(number(s, "max_drawdown"), 0.75);
+    assert_eq!(s["roi_ci95"], JsonValue::Null);
+    rows.push(game(8, "01-01T20:00", "home").replace("Tour", "Fresh"));
+    let root = report(&rows, cfg);
+    close(number(obj(&root, "overall"), "staked"), 812.5);
+}
+
+#[test]
+fn delayed_blend_does_not_skip_a_blocked_result_in_prediction_order() {
+    let mut rows: Vec<_> = (0..199).map(|i| game(i, "01-01T00:00", "home")).collect();
+    rows.push(game(199, "01-03T23:00", "away"));
+    rows.push(with_fields(
+        game(200, "01-04T00:00", "home"),
+        r#""time_known":false"#,
+    ));
+    rows.push(game(201, "01-05T12:00", "away"));
+    let cfg = r#""result_lag_hours":48,"report_blend":true"#;
+    let market_weight = |games: &[String]| {
+        let root = report(games, cfg);
+        let s = obj(obj(&root, "by_sport"), "tennis");
+        number(obj(s, "blend_weights"), "market")
+    };
+    // The date-only game is ready, but the game before it is still unavailable.
+    close(market_weight(&rows), 1.);
+    rows.push(game(202, "01-06T00:00", "home"));
+    assert_ne!(market_weight(&rows), 1.);
+}
+
+#[test]
+fn delayed_settlements_split_in_time_but_keep_one_betting_block() {
+    let rows = [
+        with_fields(game(1, "01-01T00:00", "home"), r#""time_known":false"#),
+        game(2, "01-01T12:00", "away"),
+    ];
+    let root = report(&rows, r#""result_lag_hours":5"#);
+    let s = obj(&root, "overall");
+    close(number(s, "staked"), 100.);
+    close(number(s, "profit"), 50.);
+    // The timed loss settles at 17:00, before the midnight win.
+    close(number(s, "max_drawdown"), 0.05);
+    assert_eq!(s["roi_ci95"], JsonValue::Null);
+}

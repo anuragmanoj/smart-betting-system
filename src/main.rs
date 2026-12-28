@@ -107,7 +107,7 @@ fn run(args: &[String]) -> Result<String, String> {
         return Err("unexpected extra arguments; pass JSON payload on stdin".to_owned());
     }
     // Multi-season tennis files exceed the smaller fitting and simulation limit.
-    let limit_mib = if cmd == "backtest" { 128 } else { 32 };
+    let limit_mib = if cmd == "backtest" { 512 } else { 32 };
     let input = read_stdin_bounded(limit_mib * 1024 * 1024)?;
     match cmd {
         "fit" => run_fit(&input),
