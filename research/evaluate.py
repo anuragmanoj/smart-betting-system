@@ -4,7 +4,7 @@
 
 DIR holds `<sport>.json` as written by research/datasets.py. The engine makes every
 forecast and every virtual bet with its built-in settings. This script compares them
-the way ADR-009 fixed before the run. --rehearse scores the last tuning years
+the way ADR-012 fixed before the run. --rehearse scores the last tuning years
 instead. The settings have seen those years, so a rehearsal only finds mistakes here.
 """
 from __future__ import annotations
@@ -31,13 +31,16 @@ TESTS: dict[str, tuple[str, list[str] | None, str]] = {
     "Tennis Challenger": ("tennis", ["challenger"], "2023-01-01"),
     "Tennis ITF": ("tennis", ["itf"], "2023-01-01"),
 }
-# A bet needs an expected gain of 1%, and a result may be used five hours after its
-# game began. Opening prices carry no time stamp, so results must then be older. The
-# two other delays show how much that choice matters.
-RULES = {"model": "ratings", "bet_with": "blend", "min_edge": 0.01, "result_lag_hours": 5}
+# A bet needs an expected gain of 1%. Above 5% the price is more likely a mistake than
+# a gift. A result may be used five hours after its game began. Opening prices carry no
+# time stamp, so results must then be older. The two other delays show how much that
+# choice matters.
+RULES = {"model": "ratings", "bet_with": "blend", "min_edge": 0.01, "max_edge": 0.05, "result_lag_hours": 5}
 OPENING = {f"opening, {hours} h": {"bet_at": "open", "result_lag_hours": hours} for hours in (36, 5, 84)}
 MAIN_OPENING = "opening, 36 h"
 SAMPLES = 4000
+MIN_DAYS = 20  # Fewer days say too little about how much a mean can move.
+SUSPECT = 3.0  # Ratings and price differ by a factor of 20 in the odds.
 Row = tuple[dict[str, Any], dict[str, Any]]
 
 
@@ -48,6 +51,8 @@ def resample(days: list[str], values: list[float]) -> dict[str, Any]:
         total, count = blocks.get(day, (0.0, 0))
         blocks[day] = total + value, count + 1
     rng, totals, means = random.Random(7), list(blocks.values()), []
+    if len(totals) < MIN_DAYS:
+        return {"count": len(values), "mean": sum(values) / max(len(values), 1), "ci95": None, "p": 1.0}
     for _ in range(SAMPLES):
         picks = rng.choices(totals, k=len(totals))
         means.append(sum(t for t, _ in picks) / sum(n for _, n in picks))
@@ -87,14 +92,23 @@ def log_losses(rows: list[Row], names: tuple[str, ...]) -> dict[str, float]:
     return {n: sum(loss(p[n], g["result"]) for g, p in rows) / len(rows) for n in names}
 
 
+def trusted(p: dict[str, Any]) -> bool:
+    """Whether the price is near enough to the ratings to belong to this game and side."""
+
+    def log_odds(chance: float) -> float:
+        return math.log(max(chance, 1e-12) / max(1 - chance, 1e-12))
+
+    return all(abs(log_odds(p["model"][o]) - log_odds(q)) < SUSPECT for o, q in p["market"].items() if q)
+
+
 def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
     """Day and profit of each one-unit bet on a two-way market at opening prices."""
     bets = []
     for game, p in rows:
-        if "blend" in p:
+        if "blend" in p and game.get("odds_kind") != "fair":
             side = max(("home", "away"), key=lambda s: p["blend"][s] * game[f"open_{s}"])
             price = game[f"open_{side}"]
-            if p["blend"][side] * price - 1 >= RULES["min_edge"]:
+            if RULES["min_edge"] <= p["blend"][side] * price - 1 <= RULES["max_edge"]:
                 bets.append((game["start_utc"][:10], price - 1 if game["result"] == side else -1.0))
     return bets
 
@@ -102,7 +116,7 @@ def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
 def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     sport, levels, first_day = TESTS[name]
     data = json.loads((folder / f"{sport}.json").read_text(encoding="utf-8"))
-    games = [{k: v for k, v in g.items() if v is not None} for g in data["games"]]
+    games = [{k: v for k, v in g.items() if v is not None or k == "result"} for g in data["games"]]
     by_id = {(g["source"], g["event_id"]): g for g in games}
     text = json.dumps(games)
     rules = RULES | {"score_from": first_day if rehearse else data["score_from"], "include_predictions": True}
@@ -120,15 +134,18 @@ def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
 
     def bets(summary: dict[str, Any]) -> dict[str, Any]:
         bank = {k: summary[k] for k in ("bets", "profit", "roi", "max_drawdown")}
-        return {"flat": summary["flat"], "bank": bank, "closing_value": summary.get("closing_value")}
+        flat = summary["flat"] | ({"roi_ci95": None} if summary["flat"]["bets"] < MIN_DAYS else {})
+        return {"flat": flat, "bank": bank, "closing_value": summary.get("closing_value")}
 
     def view(summary: dict[str, Any], rows: list[Row]) -> dict[str, Any]:
         priced = [r for r in rows if "blend" in r[1]]
         pairs = (("blend", "market"), ("blend", "recalibrated"), ("model", "market"))
+        clean = [r for r in priced if trusted(r[1])]
         return {
             "log_loss": log_losses(priced, ("model", "market", "recalibrated", "blend")),
             "weights": summary["blend_weights"],
             **{f"{a}_vs_{b}": compare(priced, a, b) for a, b in pairs},
+            "without_suspect_prices": {f"{a}_vs_{b}": compare(clean, a, b) for a, b in pairs[:2]},
             "bets": bets(summary),
         }
 
@@ -162,9 +179,9 @@ def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
 
 
 def show(label: str, r: dict[str, Any], unit: float = 1.0) -> str:
-    low, high = r["ci95"]
+    spread = " [{:+.5f}, {:+.5f}]".format(*(x * unit for x in r["ci95"])) if r["ci95"] else " (too few days)"
     p = f" p {r['p_holm']:.3f}" if "p_holm" in r else ""
-    return f"{label} {r['mean'] * unit:+.5f} [{low * unit:+.5f}, {high * unit:+.5f}]{p}"
+    return f"{label} {r['mean'] * unit:+.5f}{spread}{p}"
 
 
 def main() -> None:
@@ -191,7 +208,7 @@ def main() -> None:
         profits = [bet for r in tests.values() if title in r["views"] for bet in r["views"][title].pop("profits")]
         if profits:
             pooled[title] = resample([day for day, _ in profits], [profit for _, profit in profits])
-    report = {"rehearsal": args.rehearse, "rules": RULES, "tests": tests, "all_tennis_opening_bets": pooled}
+    report = {"rehearsal": args.rehearse, "rules": RULES, "tests": tests, "opening_bets_of_all_tests": pooled}
     args.out.write_text(json.dumps(report, indent=1) + "\n")
 
     for name, r in tests.items():
@@ -202,6 +219,8 @@ def main() -> None:
             numbers = ", ".join(f"{k} {x:.4f}" for k, x in v["log_loss"].items())
             print(f"  {title}: {v['blend_vs_market']['count']} priced, {numbers}")
             print(f"    blend minus {show('market', v['blend_vs_market'])}, minus {show('recalibrated', v['blend_vs_recalibrated'])}")
+            clean = v["without_suspect_prices"]["blend_vs_recalibrated"]
+            print(f"    without {v['blend_vs_market']['count'] - clean['count']} suspect prices: minus {show('recalibrated', clean)}")
         placed = {f"blend, {t}": v["bets"] for t, v in r["views"].items()}
         placed |= {"blend, best price": r["best_price"]} if "best_price" in r else {}
         placed |= {f"market alone, {t}": b for t, b in r["market_bets"].items()}
@@ -211,7 +230,7 @@ def main() -> None:
                 spread = f" [{ci[0]:+.1%}, {ci[1]:+.1%}]" if ci else ""
                 print(f"  bets, {title}: {b['flat']['bets']}, return {b['flat']['roi']:+.1%}{spread}, bank 1000 -> {1000 + b['bank']['profit']:.0f}")
     for title, r in pooled.items():
-        print(f"All tennis bets, {title}: {r['count']}, {show('return', r)}")
+        print(f"Bets of the three tennis tests together, {title}: {r['count']}, {show('return', r)}")
 
 
 if __name__ == "__main__":
