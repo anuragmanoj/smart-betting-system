@@ -43,7 +43,7 @@
 - **Alternatives considered:** Deferring validation until inner loops (rejected because empty batches bypassed parameter and grid-size checks).
 
 ## ADR-007: Grouped walk-forward evaluation for seven sports
-- **Status:** Accepted
+- **Status:** Accepted. ADR-012 replaces the rules on when results are known.
 - **Date:** 2026-12-27
 - **Summary:** Replay shared-format game rows locally with independent sport and league Elo histories. Use Davidson draw weights for soccer backtests and retain Dixon-Coles for soccer fitting and prediction. Freeze all predictions and stake requests at each UTC start, or across the date if any time is unknown. Settle each group once with the existing virtual-only Kelly guards. Reject duplicate JSON keys so a later field cannot silently replace a mode or limit. The `backtest` command alone may read 512 MiB and 16,000,000 JSON values, because several seasons of tennis need about 200 MB. The other limits of ADR-006 apply to it as well.
 - **Rationale:** Repeated full-history fits grow expensive as the history expands. Online updates require one pass after sorting and can learn from outcomes without scores. Separating all-game and price-matched accuracy prevents missing odds from biasing the model versus market comparison. Each sport has a standalone bankroll, while the overall run shares capital across sports. Paired settlement-group resampling preserves simultaneous exposure and stake weights. Earlier starts are assumed settled because finish times are unavailable.
