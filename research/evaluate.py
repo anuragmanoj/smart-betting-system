@@ -117,10 +117,9 @@ def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
 def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     sport, levels, first_day = TESTS[name]
     data = json.loads((folder / f"{sport}.json").read_text(encoding="utf-8"))
-    last_day = max(max(g["start_utc"][:10], g.get("local_date", "")) for g in data["games"])
-    if rehearse and last_day >= data["score_from"]:
-        raise ValueError(f"{name}: a rehearsal must not read hidden games, and {folder} holds some")
     games = [{k: v for k, v in g.items() if v is not None or k == "result"} for g in data["games"]]
+    if rehearse and any(max(g["start_utc"][:10], g.get("local_date", "")) >= data["score_from"] for g in games):
+        raise ValueError(f"{name}: a rehearsal must not read hidden games, and {folder} holds some")
     by_id = {(g["source"], g["event_id"]): g for g in games}
     text = json.dumps(games)
     rules = RULES | {"score_from": first_day if rehearse else data["score_from"], "include_predictions": True}
@@ -171,10 +170,10 @@ def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     if any("blend" in p for _, p in rows):
         result["views"]["closing"] = view(summary, rows)
         result["market_bets"]["closing"] = bets(run(bet_with="market")[0])
-    if any("best_home" in g for g in games):
+    if any("best_home" in g for g, _ in rows):
         result["best_price"] = bets(run(bet_at="best")[0])
         result["market_bets"]["best_price"] = bets(run(bet_at="best", bet_with="market")[0])
-    if any("open_home" in g for g in games):
+    if any("open_home" in g for g, _ in rows):
         for title, changes in OPENING.items():
             summary, rows = run(**changes)
             if not any("blend" in p for _, p in rows):
