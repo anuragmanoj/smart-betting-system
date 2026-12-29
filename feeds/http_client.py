@@ -136,6 +136,8 @@ class HttpClient:
         self._sleep = sleeper
         self._transport = transport
         self._last_request_by_host: dict[str, float] = {}
+        # Headers of the last answer, in lower case. Paid services count their credits there.
+        self.last_headers: dict[str, str] = {}
 
     def _cache_path(self, url: str) -> Path | None:
         if self.cache_dir is None:
@@ -234,6 +236,7 @@ class HttpClient:
                     validate_url(final_url, self.allowed_hosts)
                     headers = {k.lower(): v for k, v in resp.headers.items()}
                     data = self._read_bounded(resp, headers, effective_max, safe_display_url)
+            self.last_headers = {k.lower(): v for k, v in headers.items()}
             if status >= 400:
                 raise HttpClientError(f"HTTP {status} when fetching {safe_display_url}")
         except (UnsafeURLError, DisallowedHostError, ResponseTooLargeError, HttpClientError):

@@ -34,7 +34,15 @@ Current prices of upcoming games from The Odds API (`--source the_odds_api`) are
 THE_ODDS_API_KEY="..." python3 -m feeds fetch --sport cricket --source the_odds_api --out cricket_odds.json
 ```
 
-Games already in play are left out, and `--seasons` does not apply. It covers the Premier League, NBA, NFL, NHL, MLB, the French Open (men), the IPL and international T20 cricket. Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
+Past prices of the same vendor need a paid plan. `plan` shows the cost without using the network, and `fetch` stops at the limit you set:
+
+```bash
+python3 -m feeds.old_prices plan --sport nfl --from 2025-09-01 --to 2025-09-30 --at 16:00,23:00
+```
+
+Answers are kept in `feeds/cache/old_prices/`, without the key, so nothing is paid for twice. They are the vendor's data: never commit or share them.
+
+Current prices: games already in play are left out, and `--seasons` does not apply. It covers the Premier League, NBA, NFL, NHL, MLB, the French Open (men), the IPL and international T20 cricket. Keys are never accepted on the command line, printed in errors or logs, or written to disk.
 
 ## Shared Game Format
 
@@ -98,13 +106,14 @@ Only items matching `game["sport"]` with `published_utc` strictly earlier than `
 | `betfair_cricket` | `cricket` (Big Bash) | 2020-2026 | exchange, before commission | [no explicit licence](https://betfair-datascientists.github.io/data/dataListing/), see caution |
 | `pinnacle` | six sports | 2024-2025 | opening and closing | [CC-BY-4.0 as declared](https://github.com/minmaxxxer/pinnacle-historical-odds/blob/main/README.md#license), see caution |
 | `challenger_tennis` | `tennis` | 2025, to February | closing | [MIT as declared](https://github.com/minmaxxxer/challenger-tennis-odds/blob/main/LICENSE), see caution |
+| `cfbfastr` | `american_football` (college) | 2001-2025 | opening 2012-2019, closing 2006-2025 | [CC-BY-4.0 as declared](https://github.com/sportsdataverse/cfbfastR-data/blob/main/LICENSE), see caution |
 | `the_odds_api` | all seven, few leagues | upcoming games | live | [The Odds API terms](https://the-odds-api.com/terms/), needs a key |
 
 ### Required Source Notices
 
 - **Retrosheet (`retrosheet`):** The information used here was obtained free of charge from and is copyrighted by Retrosheet. Interested parties may contact Retrosheet at "www.retrosheet.org".
 - **Cricsheet (`cricsheet`):** Match data provided by Cricsheet (https://cricsheet.org/) under the Open Data Commons Attribution License (ODC-BY 1.0).
-- **CC-BY-4.0 Sources (`nflverse`, `hoopr_nba`, `valuebetennis`, `bet_better`, `pinnacle`):** Data provided by `nflverse/nflverse-data`, `sportsdataverse/hoopR-nba-data`, `www.valuebetennis.com`, `edushinka/closing-odds-vs-results-14-leagues`, and `minmaxxxer/pinnacle-historical-odds` under Creative Commons Attribution 4.0 International; transformed into the shared JSON game format.
+- **CC-BY-4.0 Sources (`nflverse`, `cfbfastr`, `hoopr_nba`, `valuebetennis`, `bet_better`, `pinnacle`):** Data provided by `nflverse/nflverse-data`, `sportsdataverse/cfbfastR-data`, `sportsdataverse/hoopR-nba-data`, `www.valuebetennis.com`, `edushinka/closing-odds-vs-results-14-leagues`, and `minmaxxxer/pinnacle-historical-odds` under Creative Commons Attribution 4.0 International; transformed into the shared JSON game format.
 
 ### Public RSS Feeds Used
 
@@ -119,6 +128,7 @@ Several price files were collected from sites with their own terms, so the decla
 - `bigfour`: study data whose notes point to personal, non-commercial terms for the prices.
 - `beat_the_bookie`: collected from odds portals. The 2010-11 season is almost missing for the major leagues.
 - `bet_better`: built from The Odds API, whose own terms apply.
+- `cfbfastr`: the prices were collected from many bookmakers and odds sites. Only one bookmaker per game is used.
 - `betfair_cricket`: published for modelling with a disclaimer and no licence.
 - `pinnacle` and `challenger_tennis`: one author's repositories. Match IDs refer to Flashscore, whose terms forbid extraction. Use them only as a cross-check.
 
