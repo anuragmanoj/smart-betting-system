@@ -237,9 +237,9 @@ class AdapterParsingTests(unittest.TestCase):
         def fake_transport(req: urllib.request.Request, timeout: float, allowed: frozenset[str]):
             payload = [
                 {
-                    "id": "evt_1",
+                    "id": event_id,
                     "sport_title": "NBA",
-                    "commence_time": "2025-02-01T00:30:00Z",
+                    "commence_time": start,
                     "home_team": "Boston Celtics",
                     "away_team": "Miami Heat",
                     "bookmakers": [
@@ -257,6 +257,7 @@ class AdapterParsingTests(unittest.TestCase):
                         }
                     ],
                 }
+                for event_id, start in (("in_play", "2025-02-01T00:30:00Z"), ("upcoming", "2999-02-01T00:30:00Z"))
             ]
             return 200, {}, io.BytesIO(json.dumps(payload).encode("utf-8"))
 
@@ -268,7 +269,7 @@ class AdapterParsingTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"THE_ODDS_API_KEY": "dummy_test_token"}, clear=True):
             # Upcoming games count, whatever seasons were asked for.
             games = fetch_the_odds_api(client, "basketball", {2023})
-            self.assertEqual(len(games), 1)
+            self.assertEqual([g["event_id"] for g in games], ["upcoming"])
             self.assertEqual(games[0]["odds_home"], 1.42)
             self.assertEqual(games[0]["odds_away"], 3.05)
 

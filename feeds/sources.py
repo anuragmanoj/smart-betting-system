@@ -1073,7 +1073,9 @@ def fetch_the_odds_api(client: HttpClient, sport: str, seasons: set[int]) -> lis
             redact_params=frozenset({"apiKey"}),
         )
         games.extend(parse_the_odds_api_json(text, sport=sport, fallback_league=fallback_league))
-    return sort_and_validate_games(games)
+    # The source also lists games in play. Their prices already know part of the result.
+    now = format_utc_datetime(dt.datetime.now(dt.timezone.utc))
+    return sort_and_validate_games([g for g in games if g["start_utc"] > now])
 
 
 # ---------------------------------------------------------------------------

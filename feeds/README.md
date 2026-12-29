@@ -28,13 +28,13 @@ python3 -m feeds news --sport nba --out nba_news.json
 
 ### Optional Keyed Odds API
 
-Live or upcoming market prices from The Odds API (`--source the_odds_api`) are supported strictly via the `THE_ODDS_API_KEY` environment variable:
+Current prices of upcoming games from The Odds API (`--source the_odds_api`) are supported strictly via the `THE_ODDS_API_KEY` environment variable:
 
 ```bash
 THE_ODDS_API_KEY="..." python3 -m feeds fetch --sport cricket --source the_odds_api --out cricket_odds.json
 ```
 
-It returns upcoming games only, so `--seasons` does not apply. It covers the Premier League, NBA, NFL, NHL, MLB, the French Open (men), the IPL and international T20 cricket. Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
+Games already in play are left out, and `--seasons` does not apply. It covers the Premier League, NBA, NFL, NHL, MLB, the French Open (men), the IPL and international T20 cricket. Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
 
 ## Shared Game Format
 
@@ -62,7 +62,7 @@ Which rows count:
 
 - A void game, such as a walkover, keeps its row with a null result. Nobody knows beforehand that a game will be void.
 - Where two sides cannot meet twice in a day, a meeting listed twice on one date counts once. A tennis match moved to the next day at the same tournament counts only on its new date.
-- Two sources are joined by date, teams and final score, which tells the games of a doubleheader apart. If they name different winners, the game stays without a price.
+- Two sources are joined by date, teams and final score, which tells the games of a doubleheader apart. If they name different winners, or it is unclear which game a price belongs to, the game stays without a price.
 
 `feeds.history` joins priced seasons to older results and gives each franchise one name across moves. `research.datasets` uses it to build the test files.
 
@@ -138,7 +138,7 @@ Downloaded files stay in `feeds/cache/`, which git ignores.
 
 - **HTTPS only & strict host allowlist:** Rejects `http://`, `file://`, embedded URL credentials, and any host or HTTP redirect outside `DEFAULT_ALLOWED_HOSTS`.
 - **Bounded transfers & polite rate limiting:** Enforces a per-response byte ceiling (default 64 MiB), request timeout (default 25s), generic User-Agent (`smart-betting-feeds/0.1`), atomic on-disk cache (`feeds/cache/`, ignored by git), and per-host minimum request delay (default 0.5s).
-- **Untrusted archive & XML parsing:** Never invokes `eval`, `exec`, or `pickle`. ZIP archives are read strictly in memory without disk extraction, rejecting path traversal (`..`, leading `/`), symlinks, decompression bombs, and any compression other than deflate. XML feeds are size-capped and scanned to reject `<!DOCTYPE` and `<!ENTITY` declarations prior to parsing.
+- **Untrusted archive & XML parsing:** Never invokes `eval`, `exec`, or `pickle`. ZIP archives are read strictly in memory without disk extraction, rejecting path traversal (`..`, leading `/`), symlinks, decompression bombs, and members compressed with anything but deflate. XML feeds are size-capped and scanned to reject `<!DOCTYPE` and `<!ENTITY` declarations prior to parsing.
 
 ## Running Offline Tests
 

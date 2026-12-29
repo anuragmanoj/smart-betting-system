@@ -92,11 +92,29 @@ class HistoryJoinTests(unittest.TestCase):
         self.assertEqual((matched, row["source"], row["home_score"], row["home_lead"]), (1, "pinnacle", 6, "ace"))
 
     def test_a_different_score_never_picks_one_game_of_a_doubleheader(self) -> None:
-        priced = [_row("pinnacle", "a", 5, 2)]
-        results = [_row("retrosheet", "x", 6, 2, home_lead="one"), _row("retrosheet", "y", 7, 2, home_lead="two")]
+        a, b = _row("pinnacle", "a", 5, 2), _row("pinnacle", "b", 8, 2)
+        x, y = _row("retrosheet", "x", 6, 2), _row("retrosheet", "y", 7, 2)
+        for priced, results in (([a], [x, y]), ([a, b], [x, y]), ([a, b], [x])):
+            rows, matched = join(priced, results)
+            self.assertEqual((rows, matched), (results, 0))
+        # A second game that fits is not affected.
+        rows, matched = join([a, b], [x, {**y, "home_score": 8}])
+        self.assertEqual(([r["event_id"] for r in rows], matched), (["a", "b"], 2))
+
+    def test_postponed_doubleheaders_are_matched(self) -> None:
+        void = {"home_score": None, "away_score": None, "result": None}
+        priced = [{**_row("pinnacle", name, 1, 0), **void} for name in "ab"]
+        results = [{**_row("retrosheet", name, 1, 0), **void} for name in "xy"]
         rows, matched = join(priced, results)
-        self.assertEqual((len(rows), matched), (3, 0))
-        self.assertNotIn("home_lead", next(r for r in rows if r["source"] == "pinnacle"))
+        self.assertEqual(([r["event_id"] for r in rows], matched), (["a", "b"], 2))
+
+    def test_two_sources_may_use_the_same_event_id(self) -> None:
+        priced = [_row("pinnacle", "1", 5, 2), _row("betfair", "1", 3, 4)]
+        results = [_row("retrosheet", "1", 5, 2, venue="park"), _row("chadwick", "1", 3, 4, venue="dome")]
+        rows, matched = join(priced, results)
+        self.assertEqual((matched, {r["source"]: r["venue"] for r in rows}), (2, {"pinnacle": "park", "betfair": "dome"}))
+        equal = [{**r, "home_score": 5, "away_score": 2, "result": "home"} for r in results]
+        self.assertEqual(join(priced[:1], equal), join(priced[:1], equal[::-1]))
 
     def test_a_price_goes_when_the_sources_name_different_winners(self) -> None:
         priced, other = _row("pinnacle", "a", 5, 2), _row("retrosheet", "x", 1, 2)

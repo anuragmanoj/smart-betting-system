@@ -79,11 +79,12 @@ def join(
 
     A game is the same one when both teams of a league have the same scores and winner on
     the same date. The only meeting of a date also counts when just the scores differ. If
-    the winners differ, the priced row goes. With by="winner" the scores don't matter, and
-    the dates may be a day apart, because cricket sources use different time zones. The
-    outcome only identifies the game: the facts copied onto the priced row (start time,
-    stage, venue, named starters) were all known before it started. Results without a
-    price are kept, so ratings still see every game.
+    the winners differ, or it is unclear which game a price belongs to, the priced row
+    goes, so that no game counts twice. With by="winner" the scores don't matter, and the
+    dates may be a day apart, because cricket sources use different time zones. The outcome
+    only identifies the game: the facts copied onto the priced row (start time, stage,
+    venue, named starters) were all known before it started. Results without a price are
+    kept, so ratings still see every game.
 
     Returns the combined rows and how many priced rows found their partner.
     """
@@ -99,8 +100,11 @@ def join(
     def day(game: dict[str, Any]) -> int:
         return dt.date.fromisoformat(game["local_date"]).toordinal()
 
-    def order(game: dict[str, Any]) -> tuple[str, str]:
-        return game["start_utc"], game["event_id"]
+    def row_id(game: dict[str, Any]) -> tuple[str, str]:
+        return game["event_id"], game["source"]
+
+    def order(game: dict[str, Any]) -> tuple[str, tuple[str, str]]:
+        return game["start_utc"], row_id(game)
 
     priced = sorted(priced, key=order)
     unused = collections.defaultdict(list)
@@ -111,21 +115,20 @@ def join(
     def meeting(game: dict[str, Any]) -> tuple[str, int, frozenset[str]]:
         return game["league"], day(game), frozenset((game["home"], game["away"]))
 
-    partners: dict[str, dict[str, Any]] = {}
+    partners: dict[tuple[str, str], dict[str, Any]] = {}
     for apart in range(days_apart + 1):
         for game in priced:
             other = next((g for g in unused[key(game)] if abs(day(g) - day(game)) == apart), None)
-            if other and game["result"] is not None and game["event_id"] not in partners:
-                partners[game["event_id"]] = other
+            if other and row_id(game) not in partners:
+                partners[row_id(game)] = other
                 unused[key(game)].remove(other)
     alone = collections.defaultdict(list)
     for game in priced:
-        if game["event_id"] not in partners:
+        if row_id(game) not in partners:
             alone[meeting(game)].append(game)
-    matched = len(partners)
 
     # Two sources can disagree on a score. If each has one meeting left for that date, it
-    # is still one game. When even the winner differs, the priced row cannot be trusted.
+    # is still one game. If the winners differ or there are more, the price can't be trusted.
     rejected = set()
     left = collections.defaultdict(list)
     for game in (g for games in unused.values() for g in games):
@@ -133,22 +136,23 @@ def join(
     for apart in range(days_apart + 1):
         for (league, date, teams), games in alone.items():
             others = [g for near in {date - apart, date + apart} for g in left[league, near, teams]]
-            if len(games) == len(others) == 1:
-                game, other = games.pop(), others.pop()
+            if not games or not others:
+                continue
+            if len(games) == len(others) == 1 and winner(games[0]) == winner(others[0]):
+                partners[row_id(games[0])] = others[0]
+                unused[key(others[0])].remove(others[0])
+            else:
+                rejected.update(map(row_id, games))
+            for other in others[: len(games)]:
                 left[meeting(other)].remove(other)
-                if winner(game) == winner(other):
-                    partners[game["event_id"]] = other
-                    unused[key(other)].remove(other)
-                    matched += 1
-                else:
-                    rejected.add(game["event_id"])
+            games.clear()
 
     combined = []
     for game in priced:
-        if game["event_id"] in rejected:
+        if row_id(game) in rejected:
             continue
         row = dict(game)
-        other = partners.get(game["event_id"])
+        other = partners.get(row_id(game))
         if other:
             swapped = other["home"] != row["home"]
             # Sources only disagree on the home side when neither team is at home.
@@ -168,7 +172,7 @@ def join(
             row["stage"] = "playoff"
         combined.append(row)
     combined += [game for games in unused.values() for game in games]
-    return sort_and_validate_games(combined), matched
+    return sort_and_validate_games(combined), len(partners)
 
 
 def load_history(client: HttpClient, sport: str, last_season: int) -> list[dict[str, Any]]:
