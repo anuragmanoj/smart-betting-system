@@ -103,5 +103,6 @@
   - **Question 2:** Yes for all three tennis tests at opening prices (corrected p of 0.01 or less). Not shown at closing prices or in any other sport.
   - **Question 3:** Not shown. 2,361 bets returned +1.3% (-2.1% to +4.7%), after +9.1% on 532 bets in the last practice year (`--rehearse`). The Challenger and ITF bets also got worse prices than the fair closing price on average.
   - **Next model:** These games are used up. A new model needs games played after this run to be tested fairly.
+  - **Later fixes:** The engine was changed again after the run. On the tuning and test files of all seven sports, old and new engine give the same reports, byte for byte.
 - **Rationale:** Choosing a model on the games that score it makes luck look like skill. Questions announced in advance, one run and a correction for several tries keep the answer honest, including when the answer is that the market wins.
 - **Alternatives considered:** Cross-validation over all seasons (leaks later knowledge into earlier forecasts), or one pooled return as the only measure (far noisier than log loss, so a real edge or loss could stay invisible).
