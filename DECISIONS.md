@@ -117,7 +117,7 @@
   - **Gate for paid prices:** A paid month of historical prices is worth its cost only if question 2 holds at the opening price (corrected p below 0.05) and question 3 rests on at least 100 bets with a return above zero. If either fails, nothing is bought. Passing would justify the purchase, not prove a profit.
 - **Known limits:** In the last practice seasons (2014-2015) the blend placed a single bet at opening prices, so question 3 will probably stay open and the gate will probably fail. Before this was written, one idea without ratings (bet where another bookmaker pays more than Pinnacle's margin-free price) was tried on every season to 2020, test seasons included, and lost. No rating was scored on a test game. The archive does not say when its opening and closing prices were taken.
 - **Outcome:** Run once on 2026-12-29 at revision `2575c0f`. The tables are in the README.
-  - **Questions 1 and 2:** Not shown at either price. The ratings add 0.0000 log loss to the recalibrated market (-0.0004 to +0.0004 at closing, -0.0006 to +0.0006 at opening prices).
+  - **Questions 1 and 2:** Not shown at either price. The ratings change the log loss of the recalibrated market by less than 0.0001 (-0.0004 to +0.0004 at closing, -0.0006 to +0.0006 at opening prices).
   - **Question 3:** Open. 6 bets, return -21%.
   - **Gate:** Failed on both parts. No prices were bought.
 - **Rationale:** More prices cannot help a model that finds no bets at the prices already here. College football has many teams and few experts, so free prices of that sport are the cheapest place to look for an edge first.

@@ -34,7 +34,7 @@ Current prices of upcoming games from The Odds API (`--source the_odds_api`) are
 THE_ODDS_API_KEY="..." python3 -m feeds fetch --sport cricket --source the_odds_api --out cricket_odds.json
 ```
 
-Past prices of the same vendor need a paid plan. `plan` shows the cost without using the network, and `fetch` stops at the limit you set:
+Past prices of the same vendor need a paid plan. `plan` shows the cost without using the network, and `fetch` stops at the limit you set for that run, as long as an answer costs the documented 10 credits. It ends at once if one costs more:
 
 ```bash
 python3 -m feeds.old_prices plan --sport nfl --from 2025-09-01 --to 2025-09-30 --at 16:00,23:00

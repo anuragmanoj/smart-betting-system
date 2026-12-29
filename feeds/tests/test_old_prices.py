@@ -78,6 +78,11 @@ class SnapshotTests(unittest.TestCase):
         ((joined,), report) = add_prices([game], [row], names)
         self.assertEqual((joined["odds_home"], joined["open_away"], joined["odds_kind"]), (2.1, 1.8, "closing"))
         self.assertEqual(report, {"priced": 1, "joined": 1, "unknown_teams": []})
+        usual = {"local_date": "2025-10-19", "home": "BEA", "away": "OWL"}
+        ((joined,), _) = add_prices([usual], [row], names)
+        self.assertEqual((joined["odds_home"], joined["open_away"]), (1.8, 2.1))
+        ((joined,), _) = add_prices([usual], [row | {"last_at": "2025-10-19T15:59:00Z"}], names)
+        self.assertEqual(joined["odds_kind"], "unknown")  # too early to be a closing price
         self.assertEqual(add_prices([game, dict(game)], [row], names)[1]["joined"], 0)  # a doubleheader
         self.assertEqual(add_prices([game], [row], {})[1]["unknown_teams"], ["Away Owls", "Home Bears"])
 

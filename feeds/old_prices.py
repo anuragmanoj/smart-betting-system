@@ -4,7 +4,9 @@
     python3 -m feeds.old_prices fetch ... --most-credits 600 --out prices.json
 
 `plan` says what a download would cost and uses no network. `fetch` needs a key in
-THE_ODDS_API_KEY and stops before it spends more than --most-credits. Every answer is
+THE_ODDS_API_KEY and stops before an answer would
+take this run above --most-credits, counting the documented 10 credits for each. If one
+answer ever costs more, the run ends there. Every answer is
 kept in feeds/cache, which git ignores, so a second run pays only for what is missing.
 The vendor forbids passing its raw data on.
 
@@ -46,6 +48,8 @@ FIRST_DAY = dt.date(2020, 6, 6)
 # Snapshots are five or ten minutes apart. A much older one means a hole in the archive.
 OLDEST_SNAPSHOT = dt.timedelta(hours=1)
 OLDEST_PRICE = dt.timedelta(hours=1)
+# Only a price from the last hour before the start is a closing price.
+CLOSING = dt.timedelta(hours=1)
 _ET = ZoneInfo("America/New_York")
 Game = dict[str, Any]
 
@@ -182,7 +186,8 @@ def add_prices(games: list[Game], priced: list[Game], names: dict[str, str]) -> 
             for kind in ("open", "odds"):
                 pair = row[f"{kind}_home"], row[f"{kind}_away"]
                 game[f"{kind}_home"], game[f"{kind}_away"] = pair[::-1] if swap else pair
-            game["odds_draw"], game["odds_kind"] = None, "closing"
+            wait = parse_utc_datetime(row["start_utc"]) - parse_utc_datetime(row["last_at"])
+            game["odds_draw"], game["odds_kind"] = None, "closing" if wait <= CLOSING else "unknown"
             used += 1
         combined.append(game)
     known = {g[s] for g in games for s in ("home", "away")}

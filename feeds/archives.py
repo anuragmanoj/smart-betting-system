@@ -506,10 +506,10 @@ def parse_cfb_schedule(
     for row in csv.DictReader(lines):
         home_score, away_score = parse_score(row["home_points"]), parse_score(row["away_points"])
         home, away = row["home_team"].strip(), row["away_team"].strip()
-        start = dt.datetime.fromisoformat(row["start_date"].strip().replace("Z", "+00:00"))
         game_id = _whole(row["game_id"])
         if home_score is None or away_score is None or home == away or not game_id:
             continue
+        start = dt.datetime.fromisoformat(row["start_date"].strip().replace("Z", "+00:00"))
         quoted = prices.get(game_id, {})
         away_odds, home_odds = quoted.get("close", (None, None))
         open_away, open_home = quoted.get("open", (None, None))

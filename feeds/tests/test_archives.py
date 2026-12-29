@@ -248,6 +248,10 @@ class CollegeFootballTests(unittest.TestCase):
             4: self.lines(4, ("AAA", "200", ""), ("BBB", "-250", ""), "8,9"),  # nobody known
             5: self.lines(5, ("OAK", "200", ""), ("ELM", "-250", ""), "2,1", "Some other book"),
         }
+        both = self.lines(6, ("OAK", "300", ""), ("ELM", "-400", ""), "2,1", "Bovada") + self.lines(6, ("OAK", "200", ""), ("ELM", "-250", ""), "2,1")
+        second = self.lines(7, ("OAK", "300", ""), ("ELM", "-400", ""), "2,1", "Bovada")
+        prices = parse_cfb_lines(self.history() + both + second)
+        self.assertEqual((prices["6"]["close"], prices["7"]["close"]), ((3.0, 1.4), (4.0, 1.25)))
         prices = parse_cfb_lines(self.history() + sum(unclear.values(), []))
         self.assertFalse(prices.keys() & {str(n) for n in unclear})
 
@@ -257,11 +261,12 @@ class CollegeFootballTests(unittest.TestCase):
             head,
             "1,regular,2030-09-02T01:30:00.000Z,FALSE,FALSE,Elm State,21,Oak Tech,24",
             "2,postseason,2030-12-30T05:00:00.000Z,TRUE,TRUE,Elm State,3,Ash,0",
-            "3,regular,2030-12-31T18:00:00.000Z,FALSE,FALSE,Elm State,NA,Ash,NA",
+            "3,regular,,FALSE,FALSE,Elm State,NA,Ash,NA",
         ]
-        first, second = parse_cfb_schedule(rows, {"1": {"open": (2.5, 1.5882)}})
+        first, second = parse_cfb_schedule(rows, {"1": {"open": (2.5, 1.5882)}, "2": {"close": (3.0, 1.4)}})
         self.assertEqual((first["result"], first["start_utc"], first["local_date"]), ("away", "2030-09-02T01:30:00Z", "2030-09-01"))
         self.assertEqual((first["open_home"], first["open_away"], first["odds_home"], first["odds_kind"]), (1.5882, 2.5, None, None))
+        self.assertEqual((second["odds_home"], second["odds_away"], second["odds_kind"]), (1.4, 3.0, "closing"))
         self.assertEqual((second["stage"], second["neutral"], second["start_utc"], second["time_known"]), ("playoff", True, "2030-12-30T00:00:00Z", False))
 
 
