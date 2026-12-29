@@ -1,6 +1,6 @@
-"""Walk-forward test bench for rating models.
+"""The backtest in plain Python: forecasts in order, market probabilities and the blend.
 
-A model is a class named Model with two methods:
+research/parity.py compares the engine with it. A model has two methods:
 
     predict(game) -> (home, draw, away)   probabilities, draw is 0 in two-way sports
     update(game)                          the same game, now with its score, its result,
@@ -13,14 +13,10 @@ day when only the date is known.
 """
 from __future__ import annotations
 
-import argparse
 import datetime as dt
 import heapq
-import importlib.util
 import itertools
-import json
 import math
-import random
 from typing import Any, Iterable, Iterator
 
 PREGAME = (
@@ -169,88 +165,3 @@ def blend(rows: list[tuple[Game, Probs]], lag_hours: float = 0) -> list[tuple[Ga
 def scored(game: Game) -> bool:
     """A tie in a two-way sport returns the stake, so it has no score."""
     return game["result"] != "draw" or game["sport"] == "soccer"
-
-
-def loss(game: Game, probs: Probs) -> float:
-    return -math.log(max(probs[OUTCOMES.index(game["result"])], 1e-12))
-
-
-def brier(game: Game, probs: Probs) -> float:
-    return sum((p - (o == game["result"])) ** 2 for p, o in zip(probs, OUTCOMES))
-
-
-def summary(rows: list[tuple[Game, Probs]]) -> dict[str, float | int | None]:
-    rows = [(g, p) for g, p in rows if scored(g)]
-    n = len(rows)
-    if not n:
-        return {"games": 0, "log_loss": None, "brier": None, "picked_right": None}
-    return {
-        "games": n,
-        "log_loss": sum(loss(g, p) for g, p in rows) / n,
-        "brier": sum(brier(g, p) for g, p in rows) / n,
-        "picked_right": sum(OUTCOMES[p.index(max(p))] == g["result"] for g, p in rows) / n,
-    }
-
-
-def paired_interval(
-    days: list[str], differences: list[float], *, samples: int = 2000, seed: int = 42
-) -> tuple[float, float, float]:
-    """Mean paired difference with a 95% interval, resampling whole days."""
-    blocks: dict[str, list[float]] = {}
-    for day, value in zip(days, differences, strict=True):
-        blocks.setdefault(day, []).append(value)
-    totals = [(sum(b), len(b)) for b in blocks.values()]
-    rng = random.Random(seed)
-    means = []
-    for _ in range(samples):
-        picks = rng.choices(totals, k=len(totals))
-        means.append(sum(t for t, _ in picks) / sum(n for _, n in picks))
-    means.sort()
-    mean = sum(differences) / len(differences)
-    return mean, means[samples // 40], means[samples - 1 - samples // 40]
-
-
-def load_model(path: str, params: dict[str, Any]) -> Any:
-    spec = importlib.util.spec_from_file_location("candidate", path)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module.Model(**params)
-
-
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--games", required=True)
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--params", default="{}", help="JSON keyword arguments for Model")
-    parser.add_argument("--against", help="a second model file to compare with on the same games")
-    parser.add_argument("--from", dest="start", default="0000", help="first UTC date to score")
-    parser.add_argument("--to", dest="end", default="9999", help="last UTC date to score")
-    parser.add_argument("--by-year", action="store_true")
-    args = parser.parse_args()
-
-    with open(args.games, encoding="utf-8") as handle:
-        games = json.load(handle)["games"]
-
-    def score(path: str, params: dict[str, Any]) -> list[tuple[Game, Probs]]:
-        rows = walk(load_model(path, params), games)
-        return [(g, p) for g, p in rows if args.start <= g["start_utc"][:10] <= args.end]
-
-    rows = score(args.model, json.loads(args.params))
-    print(json.dumps({"model": summary(rows)}))
-    if args.by_year:
-        for year in sorted({g["start_utc"][:4] for g, _ in rows}):
-            print(year, json.dumps(summary([r for r in rows if r[0]["start_utc"][:4] == year])))
-    if args.against:
-        other = score(args.against, {})
-        print(json.dumps({"against": summary(other)}))
-        pairs = [(g, p, q) for (g, p), (_, q) in zip(rows, other, strict=True) if scored(g)]
-        mean, low, high = paired_interval(
-            [g["start_utc"][:10] for g, _, _ in pairs],
-            [loss(g, p) - loss(g, q) for g, p, q in pairs],
-        )
-        print(f"log loss difference {mean:+.5f}, 95% interval {low:+.5f} to {high:+.5f} (negative is better)")
-
-
-if __name__ == "__main__":
-    main()

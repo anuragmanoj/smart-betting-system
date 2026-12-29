@@ -5,7 +5,9 @@
 use std::{env, error::Error, fs, thread};
 
 use smart_betting_system::backtest::{starting_settings, Sport, Training};
-use smart_betting_system::{parse_json, JsonValue as Value};
+use smart_betting_system::{
+    parse_json, parse_json_within, JsonValue as Value, MAX_BACKTEST_BYTES, MAX_BACKTEST_NODES,
+};
 
 // Preserve the reference's trial order when two changes have equal loss.
 type Setting = (&'static str, Value);
@@ -187,7 +189,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
     let sport = Sport::parse(name).ok_or("unrecognized sport")?;
-    let mut input = parse_json(&fs::read_to_string(path)?)?;
+    let text = fs::read_to_string(path)?;
+    let mut input = parse_json_within(&text, MAX_BACKTEST_BYTES, MAX_BACKTEST_NODES)?;
+    drop(text);
     // Results arrive as late as they do in the backtest.
     if let Value::Object(root) = &mut input {
         root.insert("config".into(), parse_json(r#"{"result_lag_hours":5}"#)?);

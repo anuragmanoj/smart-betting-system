@@ -5,7 +5,8 @@
 DIR holds `<sport>.json` as written by research/datasets.py. The engine makes every
 forecast and every virtual bet with its built-in settings. This script compares them
 the way ADR-013 fixed before the run. --rehearse scores the last tuning years
-instead. The settings have seen those years, so a rehearsal only finds mistakes here.
+instead, from a folder without hidden games. The settings have seen those years, so a
+rehearsal only finds mistakes here.
 """
 from __future__ import annotations
 
@@ -116,6 +117,8 @@ def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
 def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     sport, levels, first_day = TESTS[name]
     data = json.loads((folder / f"{sport}.json").read_text(encoding="utf-8"))
+    if rehearse and any(g["start_utc"][:10] >= data["score_from"] for g in data["games"]):
+        raise ValueError(f"{name}: a rehearsal must not read hidden games, and {folder} holds some")
     games = [{k: v for k, v in g.items() if v is not None or k == "result"} for g in data["games"]]
     by_id = {(g["source"], g["event_id"]): g for g in games}
     text = json.dumps(games)
@@ -167,10 +170,10 @@ def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     if any("blend" in p for _, p in rows):
         result["views"]["closing"] = view(summary, rows)
         result["market_bets"]["closing"] = bets(run(bet_with="market")[0])
-    if any("best_home" in g for g in games):
+    if any("best_home" in g for g, _ in rows):
         result["best_price"] = bets(run(bet_at="best")[0])
         result["market_bets"]["best_price"] = bets(run(bet_at="best", bet_with="market")[0])
-    if any("open_home" in g for g in games):
+    if any("open_home" in g for g, _ in rows):
         for title, changes in OPENING.items():
             summary, rows = run(**changes)
             result["views"][title] = view(summary, rows)
@@ -196,8 +199,8 @@ def main() -> None:
     args = parser.parse_args()
     if unknown := set(args.tests) - set(TESTS):
         parser.error(f"unknown test: {', '.join(sorted(unknown))}")
-    if args.out.exists() and not args.rehearse:
-        parser.error("the hidden games were scored already, and once is the rule")
+    if args.out.exists():
+        parser.error(f"{args.out} exists. Hidden games are scored only once, and no report is overwritten")
     # The tennis file needs about 2 GB per run, so three at a time.
     with concurrent.futures.ProcessPoolExecutor(3) as pool:
         jobs = {t: pool.submit(evaluate, t, args.data, args.rehearse) for t in args.tests or TESTS}

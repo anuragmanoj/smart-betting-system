@@ -33,21 +33,15 @@ def main() -> None:
     args = parser.parse_args()
     games = json.loads(args.file.read_text(encoding="utf-8"))["games"]
     (sport,) = {g["sport"] for g in games}
-    date_only = all(g.get("time_known", True) is False for g in games)
-    previous, paired = [], {}
     failed = False
     for lag in (0, 5):
         rows = harness.walk(Model(**SETTINGS[sport]), games, lag_hours=lag)
         if not rows:
             raise ValueError("no finished games to compare")
-        # Date-only schedules can produce identical inputs to every expensive refit.
-        if not date_only or rows != previous:
-            paired = {
-                key(g): (market, recal, blend)
-                for g, _, market, recal, blend in harness.blend(rows, lag_hours=lag)
-            }
-            previous = rows
-
+        paired = {
+            key(g): (market, recal, blend)
+            for g, _, market, recal, blend in harness.blend(rows, lag_hours=lag)
+        }
         config = dict(
             model="ratings", report_blend=True, include_predictions=True, result_lag_hours=lag
         )
