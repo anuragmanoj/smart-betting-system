@@ -695,7 +695,7 @@ def parse_cricsheet_zip(
     default_league: str,
     seasons: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Parse a Cricsheet archive. Its README.txt dates every match, so other seasons are never unpacked."""
+    """Parse a Cricsheet archive. If its README.txt lists the matches, other seasons are never unpacked."""
     archive = SafeZip(
         archive_bytes, max_members=8000, max_member_bytes=16 * 1024 * 1024, max_total_bytes=1024 * 1024 * 1024
     )

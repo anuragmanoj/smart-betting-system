@@ -77,24 +77,24 @@ def join(
 ) -> tuple[list[dict[str, Any]], int]:
     """Combine priced rows with a results source that covers the same games.
 
-    A game is the same one when both teams of a league have the same scores on the same
-    date. The only meeting of a date also counts when just the scores differ. If the
-    winners differ, the priced row goes. With by="winner" the winner stands in for the
-    scores, and the dates may be a day apart, because cricket sources use different time
-    zones. The outcome only identifies the game: the facts copied onto the priced row
-    (start time, stage, venue, named starters) were all known before it started. Results
-    without a price are kept, so ratings still see every game.
+    A game is the same one when both teams of a league have the same scores and winner on
+    the same date. The only meeting of a date also counts when just the scores differ. If
+    the winners differ, the priced row goes. With by="winner" the scores don't matter, and
+    the dates may be a day apart, because cricket sources use different time zones. The
+    outcome only identifies the game: the facts copied onto the priced row (start time,
+    stage, venue, named starters) were all known before it started. Results without a
+    price are kept, so ratings still see every game.
 
     Returns the combined rows and how many priced rows found their partner.
     """
     days_apart = 0 if by == "score" else 1
 
-    def key(game: dict[str, Any]) -> tuple[str, frozenset[tuple[str, Any]]]:
-        if by == "score":
-            sides = {(game["home"], game["home_score"]), (game["away"], game["away_score"])}
-        else:
-            sides = {(game["home"], game["result"] == "home"), (game["away"], game["result"] == "away")}
-        return game["league"], frozenset(sides)
+    def winner(game: dict[str, Any]) -> str | None:
+        return game[game["result"]] if game["result"] in ("home", "away") else game["result"]
+
+    def key(game: dict[str, Any]) -> tuple[str, str | None, frozenset[tuple[str, Any]]]:
+        sides = ((game[s], game[f"{s}_score"] if by == "score" else None) for s in ("home", "away"))
+        return game["league"], winner(game), frozenset(sides)
 
     def day(game: dict[str, Any]) -> int:
         return dt.date.fromisoformat(game["local_date"]).toordinal()
@@ -102,20 +102,18 @@ def join(
     def order(game: dict[str, Any]) -> tuple[str, str]:
         return game["start_utc"], game["event_id"]
 
+    priced = sorted(priced, key=order)
     unused = collections.defaultdict(list)
     for game in sorted(results, key=order):
         unused[key(game)].append(game)
     last_regular = max((g["local_date"] for g in results if g.get("stage") == "regular"), default="")
-
-    def winner(game: dict[str, Any]) -> str | None:
-        return game[game["result"]] if game["result"] in ("home", "away") else None
 
     def meeting(game: dict[str, Any]) -> tuple[str, int, frozenset[str]]:
         return game["league"], day(game), frozenset((game["home"], game["away"]))
 
     partners: dict[str, dict[str, Any]] = {}
     for apart in range(days_apart + 1):
-        for game in sorted(priced, key=order):
+        for game in priced:
             other = next((g for g in unused[key(game)] if abs(day(g) - day(game)) == apart), None)
             if other and game["result"] is not None and game["event_id"] not in partners:
                 partners[game["event_id"]] = other
@@ -146,7 +144,7 @@ def join(
                     rejected.add(game["event_id"])
 
     combined = []
-    for game in sorted(priced, key=order):
+    for game in priced:
         if game["event_id"] in rejected:
             continue
         row = dict(game)

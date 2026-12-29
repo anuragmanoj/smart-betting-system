@@ -34,7 +34,7 @@ Live or upcoming market prices from The Odds API (`--source the_odds_api`) are s
 THE_ODDS_API_KEY="..." python3 -m feeds fetch --sport cricket --source the_odds_api --out cricket_odds.json
 ```
 
-It returns every upcoming game, so `--seasons` does not apply. Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
+It returns upcoming games only, so `--seasons` does not apply. It covers the Premier League, NBA, NFL, NHL, MLB, the French Open (men), the IPL and international T20 cricket. Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
 
 ## Shared Game Format
 
@@ -98,7 +98,7 @@ Only items matching `game["sport"]` with `published_utc` strictly earlier than `
 | `betfair_cricket` | `cricket` (Big Bash) | 2020-2026 | exchange, before commission | [no explicit licence](https://betfair-datascientists.github.io/data/dataListing/), see caution |
 | `pinnacle` | six sports | 2024-2025 | opening and closing | [CC-BY-4.0 as declared](https://github.com/minmaxxxer/pinnacle-historical-odds/blob/main/README.md#license), see caution |
 | `challenger_tennis` | `tennis` | 2025, to February | closing | [MIT as declared](https://github.com/minmaxxxer/challenger-tennis-odds/blob/main/LICENSE), see caution |
-| `the_odds_api` | all seven | upcoming games | live | [The Odds API terms](https://the-odds-api.com/terms/), needs a key |
+| `the_odds_api` | all seven, few leagues | upcoming games | live | [The Odds API terms](https://the-odds-api.com/terms/), needs a key |
 
 ### Required Source Notices
 
@@ -138,7 +138,7 @@ Downloaded files stay in `feeds/cache/`, which git ignores.
 
 - **HTTPS only & strict host allowlist:** Rejects `http://`, `file://`, embedded URL credentials, and any host or HTTP redirect outside `DEFAULT_ALLOWED_HOSTS`.
 - **Bounded transfers & polite rate limiting:** Enforces a per-response byte ceiling (default 64 MiB), request timeout (default 25s), generic User-Agent (`smart-betting-feeds/0.1`), atomic on-disk cache (`feeds/cache/`, ignored by git), and per-host minimum request delay (default 0.5s).
-- **Untrusted archive & XML parsing:** Never invokes `eval`, `exec`, or `pickle`. ZIP archives are read strictly in memory without disk extraction, rejecting path traversal (`..`, leading `/`), symlinks, and decompression bombs. XML feeds are size-capped and scanned to reject `<!DOCTYPE` and `<!ENTITY` declarations prior to parsing.
+- **Untrusted archive & XML parsing:** Never invokes `eval`, `exec`, or `pickle`. ZIP archives are read strictly in memory without disk extraction, rejecting path traversal (`..`, leading `/`), symlinks, decompression bombs, and any compression other than deflate. XML feeds are size-capped and scanned to reject `<!DOCTYPE` and `<!ENTITY` declarations prior to parsing.
 
 ## Running Offline Tests
 

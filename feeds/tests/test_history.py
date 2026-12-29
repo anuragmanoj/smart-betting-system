@@ -100,9 +100,12 @@ class HistoryJoinTests(unittest.TestCase):
 
     def test_a_price_goes_when_the_sources_name_different_winners(self) -> None:
         priced, other = _row("pinnacle", "a", 5, 2), _row("retrosheet", "x", 1, 2)
+        void = {**priced, "home_score": None, "away_score": None, "result": None}
+        tie = {**other, "home_score": 2, "away_score": 2, "result": "draw"}
         for by in ("score", "winner"):
-            ((row,), matched) = join([priced], [other], by=by)
-            self.assertEqual((matched, row["source"]), (0, "retrosheet"))
+            for ours, theirs in ((priced, other), (void, other), (void, tie), (tie, void)):
+                ((row,), matched) = join([ours], [theirs], by=by)
+                self.assertEqual((matched, row["event_id"], row["result"]), (0, theirs["event_id"], theirs["result"]))
         # Dates may be a day apart only where the winner identifies the game.
         next_day = {**other, "start_utc": "2025-05-02T00:00:00Z", "local_date": "2025-05-02"}
         self.assertEqual(len(join([priced], [next_day])[0]), 2)
@@ -113,10 +116,11 @@ class HistoryJoinTests(unittest.TestCase):
             date = f"2025-05-0{day}"
             return _row(source, event_id, home_score, 2, start=f"{date}T00:00:00Z", local_date=date)
 
-        rows, _ = join([on(1, "a", "1", 5), on(2, "a", "2", 5)], [on(2, "b", "x", 0)], by="winner")
-        self.assertEqual([r["event_id"] for r in rows], ["1", "x"])
-        rows, _ = join([on(1, "a", "1", 5), on(3, "a", "3", 5)], [on(2, "b", "x", 0)], by="winner")
-        self.assertEqual([r["event_id"] for r in rows], ["x", "3"])
+        for days, left in (((1, 2), ["1", "x"]), ((1, 3), ["x", "3"])):
+            priced = [on(day, "a", str(day), 5) for day in days]
+            for order in (priced, priced[::-1]):
+                rows, _ = join(order, [on(2, "b", "x", 0)], by="winner")
+                self.assertEqual([r["event_id"] for r in rows], left)
 
     def test_the_same_score_on_the_next_day_is_another_game(self) -> None:
         priced = [_row("pinnacle", "a", 5, 2)]
