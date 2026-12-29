@@ -188,12 +188,7 @@ fn optional(obj: &Object, key: &str) -> Result<Option<f64>, JsonError> {
     }
 }
 
-fn market(
-    obj: &Object,
-    sport: Sport,
-    names: [&str; 3],
-    extended: bool,
-) -> Result<Option<Market>, JsonError> {
+fn market(obj: &Object, sport: Sport, names: [&str; 3]) -> Result<Option<Market>, JsonError> {
     let mut prices = [None; 3];
     for (price, key) in prices.iter_mut().zip(names) {
         *price = optional(obj, key)?;
@@ -201,13 +196,11 @@ fn market(
             return Err(JsonError("decimal odds must exceed 1".into()));
         }
     }
-    if extended && sport != Sport::Soccer {
-        prices[1] = None;
-    }
     let fair = match prices {
         [Some(home), Some(draw), Some(away)] if sport == Sport::Soccer => {
             devig_multiplicative(&MarketOdds { home, draw, away })?
         }
+        // With a draw price these are odds on regular time, which is another bet.
         [Some(home), None, Some(away)] if sport != Sport::Soccer => {
             let total = 1. / home + 1. / away;
             OutcomeProbs {
@@ -297,15 +290,14 @@ fn game<'a>(
         _ => return Err(JsonError("home_games and away_games must be paired".into())),
     };
     let names = names.entry(sport).or_default();
-    let fair_only = match obj.get("odds_kind") {
-        None | Some(Value::Null) => false,
-        Some(v) => match v.as_str()? {
-            "fair" => true,
-            "opening" | "closing" | "unknown" => false,
-            _ => return Err(JsonError("invalid odds_kind".into())),
-        },
+    let kind = match obj.get("odds_kind") {
+        None | Some(Value::Null) => "unknown",
+        Some(v) => v.as_str()?,
     };
-    let quoted = |names| market(obj, sport, names, cfg.extended);
+    if !["closing", "opening", "unknown", "fair"].contains(&kind) {
+        return Err(JsonError("invalid odds_kind".into()));
+    }
+    let quoted = |names| market(obj, sport, names);
     let close = quoted(["odds_home", "odds_draw", "odds_away"])?;
     let open = quoted(["open_home", "open_draw", "open_away"])?;
     let best = quoted(["best_home", "best_draw", "best_away"])?;
@@ -354,8 +346,8 @@ fn game<'a>(
         margin: difference.map(f64::abs),
         result,
         market: benchmark.map(|m| m.fair),
-        closing: close.map(|m| m.fair),
-        offer: if fair_only { None } else { offered },
+        closing: close.filter(|_| kind == "closing").map(|m| m.fair),
+        offer: offered.filter(|_| kind != "fair"),
     })
 }
 

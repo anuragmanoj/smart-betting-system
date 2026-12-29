@@ -122,7 +122,7 @@ Each entry of `by_sport` runs with its own starting bankroll. `overall` replays 
 
 ### Ratings that know their own uncertainty
 
-`"model": "ratings"` replaces Elo with one model for all sports. Each team, starting quarterback or pitcher, and player on a surface has a strength **and** a measure of how sure we are of it. A result moves the uncertain ones most. Once a game is over, its last price before the start serves as a second clue to how strong both sides are. A game's own price never reaches its own rating forecast.
+`"model": "ratings"` replaces Elo with one model for all sports. Each team, starting quarterback or pitcher, and player on a surface has a strength **and** a measure of how sure we are of it. A result moves the uncertain ones most. Once a game is over, its last price before the start serves as a second clue to how strong both sides are. A game's own price never reaches its own rating forecast. The model learns from the winning margin, so supply scores: a win without them counts as a level game, or hardly more.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
@@ -141,7 +141,7 @@ The report then adds:
 - `recalibrated`: the market's own forecast, stretched or shrunk to fit earlier games. `blend` adds the ratings to it. Both are refitted on fixed dates, 30 days apart, from results known by then.
 - `comparisons`: mean log loss of one forecast minus the other, with a 95% interval from whole UTC days. **`blend_vs_recalibrated` below zero is what the ratings add.** `blend_vs_market` also includes the gain from correcting prices that are generally too sure or not sure enough.
 - `flat`: the same bets with one unit each, so a few large stakes cannot decide the result. `days` counts the different days behind the interval.
-- `closing_value`: with `bet_at: "open"`, the bet's price against the margin-free closing price.
+- `closing_value`: with `bet_at: "open"`, the bet's price against the margin-free closing price. Only rows with `odds_kind: "closing"` count.
 
 `odds_kind: "fair"` marks prices without a bookmaker's margin. They score the market and never fund a bet.
 

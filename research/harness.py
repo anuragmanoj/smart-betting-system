@@ -88,13 +88,14 @@ def walk(model: Any, games: Iterable[Game], *, lag_hours: float = 0) -> list[tup
 
 
 def market(game: Game) -> Probs | None:
-    """Market probabilities with the margin removed in proportion."""
-    prices = [game.get(f"odds_{o}") for o in OUTCOMES]
-    if game["sport"] != "soccer":
-        prices[1] = None
-    if None in (prices[0], prices[2]) or (game["sport"] == "soccer" and prices[1] is None):
+    """Market probabilities with the margin removed in proportion.
+
+    With a draw price a two-way sport is quoted on regular time, which is another bet.
+    """
+    home, draw, away = (game.get(f"odds_{o}") for o in OUTCOMES)
+    if home is None or away is None or (draw is None) == (game["sport"] == "soccer"):
         return None
-    inverse = [1 / p if p else 0.0 for p in prices]
+    inverse = [1 / p if p else 0.0 for p in (home, draw, away)]
     return tuple(i / sum(inverse) for i in inverse)
 
 

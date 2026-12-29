@@ -636,12 +636,42 @@ fn invalid_rating_settings_and_replay_options_are_rejected() {
 }
 
 #[test]
-fn two_way_market_ignores_draw_quotes_and_pushes_reserve_exposure() {
+fn a_draw_price_in_a_two_way_sport_belongs_to_another_bet() {
+    let row = game(1, "01-01T12:00", "home").replace("odds_draw\":null", "odds_draw\":5");
+    let row = with_fields(row, r#""open_home":3,"open_draw":5,"open_away":1.5"#);
+    for config in [
+        "",
+        r#""model":"elo""#,
+        r#""bet_with":"blend","bet_at":"open""#,
+    ] {
+        let root = report(std::slice::from_ref(&row), config);
+        let s = obj(&root, "overall");
+        close(number(obj(s, "market"), "games"), 0.);
+        close(number(s, "bets"), 0.);
+    }
+}
+
+#[test]
+fn only_a_price_labelled_closing_gives_a_closing_value() {
+    let row = with_fields(
+        game(1, "01-01T12:00", "home"),
+        r#""open_home":3,"open_away":1.5"#,
+    );
+    for (kind, count) in [("closing", 1.), ("opening", 0.), ("unknown", 0.)] {
+        let root = report(&[row.replace("closing", kind)], r#""bet_at":"open""#);
+        let s = obj(&root, "overall");
+        close(number(s, "bets"), 1.);
+        close(number(obj(s, "closing_value"), "count"), count);
+    }
+}
+
+#[test]
+fn pushes_reserve_exposure() {
     let rows: Vec<_> = (0..5)
         .map(|id| {
             let result = if id == 0 { "draw" } else { "home" };
-            let row = game(id, "01-01T12:00", result).replace("odds_draw\":null", "odds_draw\":5");
-            with_fields(row, r#""best_home":12,"best_draw":100,"best_away":1.1"#)
+            let row = game(id, "01-01T12:00", result);
+            with_fields(row, r#""best_home":12,"best_away":1.1"#)
         })
         .collect();
     for source in ["blend", "market"] {
