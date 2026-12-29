@@ -117,7 +117,8 @@ def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
 def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     sport, levels, first_day = TESTS[name]
     data = json.loads((folder / f"{sport}.json").read_text(encoding="utf-8"))
-    if rehearse and any(g["start_utc"][:10] >= data["score_from"] for g in data["games"]):
+    last_day = max(max(g["start_utc"][:10], g.get("local_date", "")) for g in data["games"])
+    if rehearse and last_day >= data["score_from"]:
         raise ValueError(f"{name}: a rehearsal must not read hidden games, and {folder} holds some")
     games = [{k: v for k, v in g.items() if v is not None or k == "result"} for g in data["games"]]
     by_id = {(g["source"], g["event_id"]): g for g in games}
@@ -170,12 +171,14 @@ def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     if any("blend" in p for _, p in rows):
         result["views"]["closing"] = view(summary, rows)
         result["market_bets"]["closing"] = bets(run(bet_with="market")[0])
-    if any("best_home" in g for g, _ in rows):
+    if any("best_home" in g for g in games):
         result["best_price"] = bets(run(bet_at="best")[0])
         result["market_bets"]["best_price"] = bets(run(bet_at="best", bet_with="market")[0])
-    if any("open_home" in g for g, _ in rows):
+    if any("open_home" in g for g in games):
         for title, changes in OPENING.items():
             summary, rows = run(**changes)
+            if not any("blend" in p for _, p in rows):
+                continue
             result["views"][title] = view(summary, rows)
             mine, flat = opening_bets(rows), summary["flat"]
             if len(mine) != flat["bets"] or abs(sum(p for _, p in mine) - flat["bets"] * (flat["roi"] or 0)) > 1e-6:
@@ -215,7 +218,8 @@ def main() -> None:
         if profits:
             pooled[title] = resample([day for day, _ in profits], [profit for _, profit in profits])
     report = {"rehearsal": args.rehearse, "rules": RULES, "tests": tests, "opening_bets_of_all_tests": pooled}
-    args.out.write_text(json.dumps(report, indent=1) + "\n")
+    with args.out.open("x", encoding="utf-8") as handle:
+        handle.write(json.dumps(report, indent=1) + "\n")
 
     for name, r in tests.items():
         losses = r["log_loss"]
