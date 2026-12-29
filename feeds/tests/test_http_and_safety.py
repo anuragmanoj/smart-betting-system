@@ -167,6 +167,14 @@ class SafeUntrustedParsersTests(unittest.TestCase):
         with self.assertRaises(UnsafeContentError):
             SafeZip(buf2.getvalue())
 
+        # These methods ignore the byte limit while they unpack.
+        for method in (zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA):
+            packed = io.BytesIO()
+            with zipfile.ZipFile(packed, "w", compression=method) as zf:
+                zf.writestr("small.txt", "small")
+            with self.assertRaises(UnsafeContentError):
+                SafeZip(packed.getvalue())
+
         # Uncompressed byte limit enforcement
         buf3 = io.BytesIO()
         with zipfile.ZipFile(buf3, "w", compression=zipfile.ZIP_DEFLATED) as zf:

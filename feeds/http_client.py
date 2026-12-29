@@ -326,6 +326,9 @@ class SafeZip:
                 raise UnsafeContentError(f"Unsafe path in ZIP archive: {info.filename!r}")
             if stat.S_ISLNK(info.external_attr >> 16):
                 raise UnsafeContentError(f"Symlink entry rejected in ZIP archive: {info.filename!r}")
+            # zipfile unpacks every other method in one go, however large the result is.
+            if info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                raise UnsafeContentError(f"Unsupported compression in ZIP archive: {info.filename!r}")
             if not info.is_dir():
                 self.members[path] = info
 
