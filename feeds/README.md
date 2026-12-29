@@ -34,7 +34,7 @@ Live or upcoming market prices from The Odds API (`--source the_odds_api`) are s
 THE_ODDS_API_KEY="..." python3 -m feeds fetch --sport cricket --source the_odds_api --out cricket_odds.json
 ```
 
-Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
+It returns every upcoming game, so `--seasons` does not apply. Keys are never accepted on the command line, never printed in errors or logs, and responses fetched with keyed URLs are never written to the disk cache.
 
 ## Shared Game Format
 
@@ -96,8 +96,8 @@ Only items matching `game["sport"]` with `published_utc` strictly earlier than `
 | `beat_the_bookie` | `soccer` | 2005-2015 | closing: average and best of many bookmakers | [CC-BY-SA-4.0 as declared](https://www.kaggle.com/datasets/austro/beat-the-bookie-worldwide-football-dataset), see caution |
 | `valuebetennis` | `tennis` | 2021-2026 | opening and closing | [CC-BY-4.0](https://www.valuebetennis.com/donnees.htm) |
 | `betfair_cricket` | `cricket` (Big Bash) | 2020-2026 | exchange, before commission | [no explicit licence](https://betfair-datascientists.github.io/data/dataListing/), see caution |
-| `pinnacle` | six sports | 2024-2025, tennis and soccer longer | opening and closing | [CC-BY-4.0 as declared](https://github.com/minmaxxxer/pinnacle-historical-odds/blob/main/README.md#license), see caution |
-| `challenger_tennis` | `tennis` | 2023-2025 | closing | [MIT as declared](https://github.com/minmaxxxer/challenger-tennis-odds/blob/main/LICENSE), see caution |
+| `pinnacle` | six sports | 2024-2025 | opening and closing | [CC-BY-4.0 as declared](https://github.com/minmaxxxer/pinnacle-historical-odds/blob/main/README.md#license), see caution |
+| `challenger_tennis` | `tennis` | 2025, to February | closing | [MIT as declared](https://github.com/minmaxxxer/challenger-tennis-odds/blob/main/LICENSE), see caution |
 | `the_odds_api` | all seven | upcoming games | live | [The Odds API terms](https://the-odds-api.com/terms/), needs a key |
 
 ### Required Source Notices

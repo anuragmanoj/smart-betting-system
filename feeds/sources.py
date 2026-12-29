@@ -7,9 +7,7 @@ import io
 import json
 import os
 import re
-import stat
 import urllib.parse
-import zipfile
 from dataclasses import dataclass
 from typing import Any, Callable
 from zoneinfo import ZoneInfo
@@ -18,9 +16,8 @@ from . import archives
 from .http_client import (
     HttpClient,
     HttpClientError,
-    ResponseTooLargeError,
+    SafeZip,
     UnsafeContentError,
-    safe_iter_zip_members,
 )
 from .schema import (
     american_to_decimal,
@@ -580,9 +577,11 @@ def fetch_retrosheet(client: HttpClient, sport: str, seasons: set[int]) -> list[
             if "HTTP 404" in str(exc):
                 continue
             raise
-        for _, member_bytes in safe_iter_zip_members(archive, suffix_filter=".txt"):
-            txt = member_bytes.decode("utf-8", errors="replace")
-            all_games.extend(parse_retrosheet_gamelog_text(txt, seasons={yr}))
+        logs = SafeZip(archive)
+        for path in logs.members:
+            if path.lower().endswith(".txt"):
+                text = logs.read(path).decode("utf-8", errors="replace")
+                all_games.extend(parse_retrosheet_gamelog_text(text, seasons={yr}))
     return sort_and_validate_games(all_games)
 
 
@@ -696,87 +695,32 @@ def parse_cricsheet_zip(
     default_league: str,
     seasons: set[int] | None = None,
 ) -> list[dict[str, Any]]:
-    """Safely parse a Cricsheet JSON zip archive, pre-filtering by README.txt index when present."""
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(archive_bytes))
-    except zipfile.BadZipFile as exc:
-        raise UnsafeContentError(f"Invalid Cricsheet ZIP archive: {exc}") from None
-
-    max_members = 8000
-    max_member_bytes = 16 * 1024 * 1024
-    max_total_bytes = 1024 * 1024 * 1024
+    """Parse a Cricsheet archive. Its README.txt dates every match, so other seasons are never unpacked."""
+    archive = SafeZip(
+        archive_bytes, max_members=8000, max_member_bytes=16 * 1024 * 1024, max_total_bytes=1024 * 1024 * 1024
+    )
+    wanted: set[str] | None = None
+    if seasons is not None and "README.txt" in archive.members:
+        # Format: 2024-05-26 - club - IPL - male - 1426312 - Kolkata Knight Riders vs Sunrisers Hyderabad
+        lines = archive.read("README.txt").decode("utf-8", errors="replace").splitlines()
+        rows = [[part.strip() for part in line.split(" - ")] for line in lines]
+        rows = [row for row in rows if len(row) >= 6 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", row[0])]
+        if rows:
+            wanted = {row[4] for row in rows if int(row[0][:4]) in seasons}
 
     games: list[dict[str, Any]] = []
-    with zf:
-        infos = zf.infolist()
-        if len(infos) > max_members:
-            raise UnsafeContentError(f"ZIP archive has too many entries ({len(infos)} > {max_members})")
-
-        info_by_name: dict[str, zipfile.ZipInfo] = {}
-        for info in infos:
-            norm = info.filename.replace("\\", "/")
-            parts = [p for p in norm.split("/") if p]
-            if norm.startswith("/") or ":" in norm or ".." in parts:
-                raise UnsafeContentError(f"Unsafe path in ZIP archive: {info.filename!r}")
-            unix_mode = (info.external_attr >> 16) & 0xFFFF
-            if unix_mode and stat.S_ISLNK(unix_mode):
-                raise UnsafeContentError(f"Symlink entry rejected in ZIP archive: {info.filename!r}")
-            if not info.is_dir():
-                info_by_name[norm] = info
-
-        candidate_ids: set[str] | None = None
-        if seasons is not None and "README.txt" in info_by_name:
-            readme_info = info_by_name["README.txt"]
-            if readme_info.file_size <= max_member_bytes:
-                readme_txt = zf.read(readme_info).decode("utf-8", errors="replace")
-                matched_ids: set[str] = set()
-                readme_has_index_rows = False
-                for line in readme_txt.splitlines():
-                    # Format: 2024-05-26 - club - IPL - male - 1426312 - Kolkata Knight Riders vs Sunrisers Hyderabad
-                    parts = [p.strip() for p in line.split(" - ")]
-                    if len(parts) >= 6 and re.match(r"^\d{4}-\d{2}-\d{2}$", parts[0]):
-                        readme_has_index_rows = True
-                        if int(parts[0][:4]) in seasons:
-                            matched_ids.add(parts[4])
-                if readme_has_index_rows:
-                    candidate_ids = matched_ids
-
-        total_uncompressed = 0
-        for name, info in sorted(info_by_name.items()):
-            if not name.lower().endswith(".json"):
-                continue
-            stem = name.rsplit("/", 1)[-1][:-5]
-            if candidate_ids is not None and stem not in candidate_ids:
-                continue
-            if info.file_size > max_member_bytes:
-                raise ResponseTooLargeError(f"ZIP member {name!r} exceeds {max_member_bytes} bytes")
-
-            chunks: list[bytes] = []
-            read_bytes = 0
-            with zf.open(info, "r") as handle:
-                while True:
-                    block = handle.read(65536)
-                    if not block:
-                        break
-                    read_bytes += len(block)
-                    total_uncompressed += len(block)
-                    if read_bytes > max_member_bytes or total_uncompressed > max_total_bytes:
-                        raise ResponseTooLargeError("Cricsheet ZIP decompression exceeded byte limits")
-                    chunks.append(block)
-
-            compressed = max(info.compress_size, 1)
-            if read_bytes > 1024 * 1024 and (read_bytes / compressed) > 200.0:
-                raise UnsafeContentError(f"Suspicious compression ratio on {name!r}")
-
-            parsed = parse_cricsheet_match_json(
-                b"".join(chunks),
-                match_id=f"{default_league.lower()}_{stem}",
-                default_league=default_league,
-                seasons=seasons,
-            )
-            if parsed is not None:
-                games.append(parsed)
-
+    for path in sorted(archive.members):
+        match_id = path.rsplit("/", 1)[-1][:-5]
+        if not path.lower().endswith(".json") or (wanted is not None and match_id not in wanted):
+            continue
+        parsed = parse_cricsheet_match_json(
+            archive.read(path),
+            match_id=f"{default_league.lower()}_{match_id}",
+            default_league=default_league,
+            seasons=seasons,
+        )
+        if parsed is not None:
+            games.append(parsed)
     return sort_and_validate_games(games)
 
 
@@ -1023,7 +967,6 @@ def parse_the_odds_api_json(
     *,
     sport: str,
     fallback_league: str,
-    seasons: set[int] | None = None,
 ) -> list[dict[str, Any]]:
     payload = json.loads(json_text)
     if not isinstance(payload, list):
@@ -1040,8 +983,6 @@ def parse_the_odds_api_json(
         if not event_id or not commence or not home or not away:
             continue
         start_utc, time_known = normalize_iso_utc(commence)
-        if seasons is not None and int(start_utc[:4]) not in seasons:
-            continue
 
         # Aggregate best/first valid h2h decimal price across returned bookmakers.
         odds_home: float | None = None
@@ -1110,6 +1051,7 @@ def parse_the_odds_api_json(
 
 
 def fetch_the_odds_api(client: HttpClient, sport: str, seasons: set[int]) -> list[dict[str, Any]]:
+    """Upcoming games with live prices. The source has no past seasons, so `seasons` does not apply."""
     env_var = "THE_ODDS_API_KEY"
     api_key = os.environ.get(env_var, "").strip()
     if not api_key:
@@ -1130,7 +1072,7 @@ def fetch_the_odds_api(client: HttpClient, sport: str, seasons: set[int]) -> lis
             use_cache=False,
             redact_params=frozenset({"apiKey"}),
         )
-        games.extend(parse_the_odds_api_json(text, sport=sport, fallback_league=fallback_league, seasons=seasons))
+        games.extend(parse_the_odds_api_json(text, sport=sport, fallback_league=fallback_league))
     return sort_and_validate_games(games)
 
 

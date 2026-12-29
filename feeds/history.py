@@ -77,15 +77,17 @@ def join(
 ) -> tuple[list[dict[str, Any]], int]:
     """Combine priced rows with a results source that covers the same games.
 
-    A game is the same one when both teams of a league have the same scores on the same date. The
-    only meeting of a date also counts when just the scores differ. With by="winner"
-    the winner stands in for the scores, and the dates may be a day apart, because
-    cricket sources use different time zones. The outcome only identifies the game: the facts copied onto the priced row (start time, stage,
-    venue, named starters) were all known before it started. Results without a
-    price are kept, so ratings still see every game.
+    A game is the same one when both teams of a league have the same scores on the same
+    date. The only meeting of a date also counts when just the scores differ. If the
+    winners differ, the priced row goes. With by="winner" the winner stands in for the
+    scores, and the dates may be a day apart, because cricket sources use different time
+    zones. The outcome only identifies the game: the facts copied onto the priced row
+    (start time, stage, venue, named starters) were all known before it started. Results
+    without a price are kept, so ratings still see every game.
 
     Returns the combined rows and how many priced rows found their partner.
     """
+    days_apart = 0 if by == "score" else 1
 
     def key(game: dict[str, Any]) -> tuple[str, frozenset[tuple[str, Any]]]:
         if by == "score":
@@ -108,11 +110,11 @@ def join(
     def winner(game: dict[str, Any]) -> str | None:
         return game[game["result"]] if game["result"] in ("home", "away") else None
 
-    def meeting(game: dict[str, Any]) -> tuple[str, str, frozenset[str]]:
-        return game["league"], game["local_date"], frozenset((game["home"], game["away"]))
+    def meeting(game: dict[str, Any]) -> tuple[str, int, frozenset[str]]:
+        return game["league"], day(game), frozenset((game["home"], game["away"]))
 
     partners: dict[str, dict[str, Any]] = {}
-    for apart in (0,) if by == "score" else (0, 1):
+    for apart in range(days_apart + 1):
         for game in sorted(priced, key=order):
             other = next((g for g in unused[key(game)] if abs(day(g) - day(game)) == apart), None)
             if other and game["result"] is not None and game["event_id"] not in partners:
@@ -124,21 +126,24 @@ def join(
             alone[meeting(game)].append(game)
     matched = len(partners)
 
-    # Two sources can disagree on a score. If the teams met once that day in both, it is
-    # still one game. When even the winner differs, the priced row cannot be trusted.
+    # Two sources can disagree on a score. If each has one meeting left for that date, it
+    # is still one game. When even the winner differs, the priced row cannot be trusted.
     rejected = set()
     left = collections.defaultdict(list)
     for game in (g for games in unused.values() for g in games):
         left[meeting(game)].append(game)
-    for where, games in alone.items() if by == "score" else ():
-        if len(games) == len(left[where]) == 1:
-            (game,), (other,) = games, left[where]
-            if winner(game) == winner(other):
-                partners[game["event_id"]] = other
-                unused[key(other)].remove(other)
-                matched += 1
-            else:
-                rejected.add(game["event_id"])
+    for apart in range(days_apart + 1):
+        for (league, date, teams), games in alone.items():
+            others = [g for near in {date - apart, date + apart} for g in left[league, near, teams]]
+            if len(games) == len(others) == 1:
+                game, other = games.pop(), others.pop()
+                left[meeting(other)].remove(other)
+                if winner(game) == winner(other):
+                    partners[game["event_id"]] = other
+                    unused[key(other)].remove(other)
+                    matched += 1
+                else:
+                    rejected.add(game["event_id"])
 
     combined = []
     for game in sorted(priced, key=order):

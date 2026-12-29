@@ -7,9 +7,9 @@ from .http_client import (
     HttpClient,
     HttpClientError,
     ResponseTooLargeError,
+    SafeZip,
     UnsafeContentError,
     UnsafeURLError,
-    safe_iter_zip_members,
     safe_parse_xml,
 )
 from .news import (
@@ -46,6 +46,7 @@ __all__ = [
     "RSS_FEEDS",
     "ResponseTooLargeError",
     "SPORT_ALIASES",
+    "SafeZip",
     "UnsafeContentError",
     "UnsafeURLError",
     "american_to_decimal",
@@ -59,7 +60,6 @@ __all__ = [
     "parse_decimal_odds",
     "parse_rss_xml",
     "parse_seasons",
-    "safe_iter_zip_members",
     "safe_parse_xml",
     "sort_and_validate_games",
     "tag_headline",

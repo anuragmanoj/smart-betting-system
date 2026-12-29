@@ -10,7 +10,7 @@ import zipfile
 from unittest import mock
 
 from feeds.http_client import HttpClient
-from feeds.schema import american_to_decimal, validate_game
+from feeds.schema import american_to_decimal, parse_decimal_odds, validate_game
 from feeds.sources import (
     fetch_the_odds_api,
     parse_challenger_tennis_csv,
@@ -29,6 +29,9 @@ class AdapterParsingTests(unittest.TestCase):
         self.assertEqual(american_to_decimal("-110"), 1.9091)
         self.assertEqual(american_to_decimal("+150"), 2.5)
         self.assertIsNone(american_to_decimal("0"))
+        # Both would round to 1, a price that pays nothing.
+        self.assertIsNone(american_to_decimal("-5000000"))
+        self.assertIsNone(parse_decimal_odds("1.00001"))
 
         csv_fixture = (
             "game_id,season,gameday,gametime,away_team,away_score,home_team,home_score,location,away_moneyline,home_moneyline\n"
@@ -263,7 +266,8 @@ class AdapterParsingTests(unittest.TestCase):
                 fetch_the_odds_api(client, "basketball", {2025})
 
         with mock.patch.dict(os.environ, {"THE_ODDS_API_KEY": "dummy_test_token"}, clear=True):
-            games = fetch_the_odds_api(client, "basketball", {2025})
+            # Upcoming games count, whatever seasons were asked for.
+            games = fetch_the_odds_api(client, "basketball", {2023})
             self.assertEqual(len(games), 1)
             self.assertEqual(games[0]["odds_home"], 1.42)
             self.assertEqual(games[0]["odds_away"], 3.05)

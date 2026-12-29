@@ -99,8 +99,24 @@ class HistoryJoinTests(unittest.TestCase):
         self.assertNotIn("home_lead", next(r for r in rows if r["source"] == "pinnacle"))
 
     def test_a_price_goes_when_the_sources_name_different_winners(self) -> None:
-        ((row,), matched) = join([_row("pinnacle", "a", 5, 2)], [_row("retrosheet", "x", 1, 2)])
-        self.assertEqual((matched, row["source"]), (0, "retrosheet"))
+        priced, other = _row("pinnacle", "a", 5, 2), _row("retrosheet", "x", 1, 2)
+        for by in ("score", "winner"):
+            ((row,), matched) = join([priced], [other], by=by)
+            self.assertEqual((matched, row["source"]), (0, "retrosheet"))
+        # Dates may be a day apart only where the winner identifies the game.
+        next_day = {**other, "start_utc": "2025-05-02T00:00:00Z", "local_date": "2025-05-02"}
+        self.assertEqual(len(join([priced], [next_day])[0]), 2)
+        self.assertEqual(len(join([priced], [next_day], by="winner")[0]), 1)
+
+    def test_one_disputed_result_takes_one_price_and_the_one_of_its_day_first(self) -> None:
+        def on(day: int, source: str, event_id: str, home_score: int):
+            date = f"2025-05-0{day}"
+            return _row(source, event_id, home_score, 2, start=f"{date}T00:00:00Z", local_date=date)
+
+        rows, _ = join([on(1, "a", "1", 5), on(2, "a", "2", 5)], [on(2, "b", "x", 0)], by="winner")
+        self.assertEqual([r["event_id"] for r in rows], ["1", "x"])
+        rows, _ = join([on(1, "a", "1", 5), on(3, "a", "3", 5)], [on(2, "b", "x", 0)], by="winner")
+        self.assertEqual([r["event_id"] for r in rows], ["x", "3"])
 
     def test_the_same_score_on_the_next_day_is_another_game(self) -> None:
         priced = [_row("pinnacle", "a", 5, 2)]

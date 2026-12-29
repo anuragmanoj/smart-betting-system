@@ -10,17 +10,18 @@ import zipfile
 from pathlib import Path
 
 from feeds.http_client import (
-     USER_AGENT,
+    USER_AGENT,
     DisallowedHostError,
     HttpClient,
     HttpClientError,
     ResponseTooLargeError,
+    SafeZip,
     UnsafeContentError,
     UnsafeURLError,
     _AllowlistRedirectHandler,
-    safe_iter_zip_members,
     safe_parse_xml,
 )
+from feeds.sources import parse_cricsheet_zip
 
 
 class HttpClientSecurityTests(unittest.TestCase):
@@ -155,7 +156,7 @@ class SafeUntrustedParsersTests(unittest.TestCase):
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("../escape.txt", "bad")
         with self.assertRaises(UnsafeContentError):
-            list(safe_iter_zip_members(buf.getvalue()))
+            SafeZip(buf.getvalue())
 
         # Symlink entry
         buf2 = io.BytesIO()
@@ -164,14 +165,29 @@ class SafeUntrustedParsersTests(unittest.TestCase):
             info.external_attr = (stat.S_IFLNK | 0o777) << 16
             zf.writestr(info, "/etc/passwd")
         with self.assertRaises(UnsafeContentError):
-            list(safe_iter_zip_members(buf2.getvalue()))
+            SafeZip(buf2.getvalue())
 
         # Uncompressed byte limit enforcement
         buf3 = io.BytesIO()
         with zipfile.ZipFile(buf3, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("huge.txt", "A" * 5000)
+            zf.writestr("huge2.txt", "B" * 5000)
+        self.assertEqual(SafeZip(buf3.getvalue(), max_member_bytes=5000).read("huge.txt"), b"A" * 5000)
         with self.assertRaises(ResponseTooLargeError):
-            list(safe_iter_zip_members(buf3.getvalue(), max_member_bytes=1024))
+            SafeZip(buf3.getvalue(), max_member_bytes=4999).read("huge.txt")
+        # Both members fit on their own, but not together.
+        archive = SafeZip(buf3.getvalue(), max_total_bytes=9999)
+        archive.read("huge.txt")
+        with self.assertRaises(ResponseTooLargeError):
+            archive.read("huge2.txt")
+
+        buf4 = io.BytesIO()
+        with zipfile.ZipFile(buf4, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("README.txt", "0" * (2 * 1024 * 1024))
+        with self.assertRaises(UnsafeContentError):
+            SafeZip(buf4.getvalue()).read("README.txt")
+        with self.assertRaises(UnsafeContentError):
+            parse_cricsheet_zip(buf4.getvalue(), default_league="IPL", seasons={2024})
 
     def test_safe_xml_rejects_doctype_and_entities(self) -> None:
         billion_laughs = b"""<?xml version="1.0"?>
@@ -181,8 +197,10 @@ class SafeUntrustedParsersTests(unittest.TestCase):
         ]>
         <rss><channel><title>&lol2;</title></channel></rss>
         """
-        with self.assertRaises(UnsafeContentError):
-            safe_parse_xml(billion_laughs)
+        # Without a byte order mark, UTF-16 would hide the forbidden words.
+        for encoding in ("utf-8", "utf-16", "utf-16-le", "utf-16-be"):
+            with self.assertRaises(UnsafeContentError):
+                safe_parse_xml(billion_laughs.decode().encode(encoding))
 
         clean = b'<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><title>OK</title></channel></rss>'
         root = safe_parse_xml(clean)

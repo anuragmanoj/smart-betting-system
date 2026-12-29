@@ -13,7 +13,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
-from typing import Callable, Iterator
+from typing import Callable
 
 USER_AGENT = "smart-betting-feeds/0.1"
 
@@ -299,80 +299,57 @@ class HttpClient:
         return b"".join(chunks)
 
 
-def safe_iter_zip_members(
-    archive_bytes: bytes,
-    *,
-    suffix_filter: str | None = None,
-    max_members: int = 6000,
-    max_member_bytes: int = 32 * 1024 * 1024,
-    max_total_uncompressed_bytes: int = 128 * 1024 * 1024,
-    max_compression_ratio: float = 200.0,
-) -> Iterator[tuple[str, bytes]]:
-    """Read untrusted ZIP archives purely in memory with zip-bomb and path protections."""
-    try:
-        zf = zipfile.ZipFile(io.BytesIO(archive_bytes))
-    except zipfile.BadZipFile as exc:
-        raise UnsafeContentError(f"Invalid ZIP archive: {exc}") from None
+class SafeZip:
+    """An untrusted ZIP archive, read in memory only. Rejects unsafe paths, links and zip bombs."""
 
-    with zf:
-        infos = zf.infolist()
+    def __init__(
+        self,
+        archive: bytes,
+        *,
+        max_members: int = 6000,
+        max_member_bytes: int = 32 * 1024 * 1024,
+        max_total_bytes: int = 128 * 1024 * 1024,
+        max_ratio: float = 200.0,
+    ) -> None:
+        try:
+            self._zip = zipfile.ZipFile(io.BytesIO(archive))
+        except zipfile.BadZipFile as exc:
+            raise UnsafeContentError(f"Invalid ZIP archive: {exc}") from None
+        infos = self._zip.infolist()
         if len(infos) > max_members:
             raise UnsafeContentError(f"ZIP archive has too many entries ({len(infos)} > {max_members})")
-
-        total_uncompressed = 0
+        self._max_member_bytes, self._bytes_left, self._max_ratio = max_member_bytes, max_total_bytes, max_ratio
+        self.members: dict[str, zipfile.ZipInfo] = {}
         for info in infos:
-            name = info.filename
-            norm = name.replace("\\", "/")
-            parts = [p for p in norm.split("/") if p]
-            if norm.startswith("/") or ":" in norm or ".." in parts:
-                raise UnsafeContentError(f"Unsafe path in ZIP archive: {name!r}")
-            unix_mode = (info.external_attr >> 16) & 0xFFFF
-            if unix_mode and stat.S_ISLNK(unix_mode):
-                raise UnsafeContentError(f"Symlink entry rejected in ZIP archive: {name!r}")
-            if info.is_dir():
-                continue
-            if suffix_filter is not None and not name.lower().endswith(suffix_filter.lower()):
-                continue
-            if info.file_size > max_member_bytes:
-                raise ResponseTooLargeError(
-                    f"ZIP member {name!r} declared size {info.file_size} exceeds {max_member_bytes}"
-                )
-            if info.compress_size > 0 and (info.file_size / info.compress_size) > max_compression_ratio and info.file_size > 1024 * 1024:
-                raise UnsafeContentError(f"Suspicious compression ratio on ZIP member {name!r}")
+            path = info.filename.replace("\\", "/")
+            if path.startswith("/") or ":" in path or ".." in path.split("/"):
+                raise UnsafeContentError(f"Unsafe path in ZIP archive: {info.filename!r}")
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise UnsafeContentError(f"Symlink entry rejected in ZIP archive: {info.filename!r}")
+            if not info.is_dir():
+                self.members[path] = info
 
-            chunks: list[bytes] = []
-            member_bytes = 0
-            with zf.open(info, "r") as handle:
-                while True:
-                    block = handle.read(65536)
-                    if not block:
-                        break
-                    member_bytes += len(block)
-                    total_uncompressed += len(block)
-                    if member_bytes > max_member_bytes:
-                        raise ResponseTooLargeError(
-                            f"ZIP member {name!r} exceeded uncompressed limit {max_member_bytes}"
-                        )
-                    if total_uncompressed > max_total_uncompressed_bytes:
-                        raise ResponseTooLargeError(
-                            f"ZIP archive exceeded total uncompressed limit {max_total_uncompressed_bytes}"
-                        )
-                    chunks.append(block)
-            compressed = max(info.compress_size, 1)
-            if member_bytes > 1024 * 1024 and (member_bytes / compressed) > max_compression_ratio:
-                raise UnsafeContentError(f"Decompressed ratio on {name!r} exceeded safety threshold")
-            yield name, b"".join(chunks)
+    def read(self, path: str) -> bytes:
+        info = self.members[path]
+        limit = min(self._max_member_bytes, self._bytes_left)
+        # The declared size can lie, so ask for one byte more than allowed.
+        with self._zip.open(info) as handle:
+            data = handle.read(limit + 1)
+        if len(data) > limit:
+            raise ResponseTooLargeError(f"ZIP member {path!r} is larger than the {limit} bytes still allowed")
+        if len(data) > 1024 * 1024 and len(data) > self._max_ratio * max(info.compress_size, 1):
+            raise UnsafeContentError(f"Suspicious compression ratio on ZIP member {path!r}")
+        self._bytes_left -= len(data)
+        return data
 
 
 def safe_parse_xml(xml_bytes: bytes, *, max_bytes: int = 2 * 1024 * 1024) -> ET.Element:
     """Parse untrusted RSS/Atom XML safely, rejecting DTDs, entities, and oversized inputs."""
     if len(xml_bytes) > max_bytes:
         raise ResponseTooLargeError(f"XML document size {len(xml_bytes)} exceeds limit {max_bytes}")
-    # Reject UTF-16/UTF-32 BOMs that could hide DTD declarations from byte scans,
-    # or decode first before scanning.
-    for bom in (b"\xff\xfe", b"\xfe\xff", b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff"):
-        if xml_bytes.startswith(bom):
-            raise UnsafeContentError("UTF-16/UTF-32 XML encodings are not permitted")
+    # Every UTF-16 or UTF-32 document contains NUL bytes. They would hide the words searched for below.
+    if b"\x00" in xml_bytes:
+        raise UnsafeContentError("UTF-16/UTF-32 XML encodings are not permitted")
     upper_probe = xml_bytes.upper()
     if b"<!DOCTYPE" in upper_probe or b"<!ENTITY" in upper_probe:
         raise UnsafeContentError("XML DTD and ENTITY declarations are forbidden")

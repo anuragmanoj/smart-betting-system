@@ -134,6 +134,12 @@ def normalize_iso_utc(raw: str) -> tuple[str, bool]:
     return format_utc_datetime(parsed), True
 
 
+def _price(value: float) -> float | None:
+    """Four digits are kept. A price that rounds to 1 would pay nothing, so it is no price."""
+    price = round(value, 4)
+    return price if math.isfinite(price) and price > 1 else None
+
+
 def parse_decimal_odds(raw: Any) -> float | None:
     if raw is None:
         return None
@@ -149,9 +155,7 @@ def parse_decimal_odds(raw: Any) -> float | None:
         val = float(raw)
     else:
         return None
-    if not math.isfinite(val) or val <= 1.0:
-        return None
-    return round(val, 4)
+    return _price(val)
 
 
 def american_to_decimal(raw: Any) -> float | None:
@@ -176,7 +180,7 @@ def american_to_decimal(raw: Any) -> float | None:
         dec = 1.0 + (line / 100.0)
     else:
         dec = 1.0 + (100.0 / abs(line))
-    return round(dec, 4) if dec > 1.0 else None
+    return _price(dec)
 
 
 def parse_score(raw: Any) -> int | float | None:
