@@ -1214,6 +1214,16 @@ ADAPTERS: dict[str, SourceAdapter] = {
         description="Big Bash matches since 2020 with exchange prices at the first ball, before commission.",
         fetch_fn=archives.fetch_betfair_cricket,
     ),
+    "cfbfastr": SourceAdapter(
+        name="cfbfastr",
+        sports=("american_football",),
+        includes_odds=True,
+        licence="CC-BY-4.0 (declared; prices collected from bookmakers)",
+        licence_url="https://github.com/sportsdataverse/cfbfastR-data/blob/main/LICENSE",
+        data_url="https://github.com/sportsdataverse/cfbfastR-data",
+        description="College football since 2001, with one bookmaker's opening (2012-2019) and closing prices.",
+        fetch_fn=archives.fetch_cfbfastr,
+    ),
     "the_odds_api": SourceAdapter(
         name="the_odds_api",
         sports=("soccer", "basketball", "american_football", "ice_hockey", "baseball", "tennis", "cricket"),

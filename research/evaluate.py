@@ -23,6 +23,7 @@ ENGINE = Path(__file__).resolve().parent.parent / "target/release/smart-betting-
 # name: (sport, tennis levels, first day of a rehearsal)
 TESTS: dict[str, tuple[str, list[str] | None, str]] = {
     "NFL": ("american_football", None, "2012-08-01"),
+    "College football": ("american_football", ["college"], "2014-08-01"),
     "NBA": ("basketball", None, "2009-08-01"),
     "NHL": ("ice_hockey", None, "2009-08-01"),
     "MLB": ("baseball", None, "2010-01-01"),
@@ -42,6 +43,8 @@ MAIN_OPENING = "opening, 36 h"
 SAMPLES = 4000
 MIN_DAYS = 20  # Fewer days say too little about how much a mean can move.
 SUSPECT = math.log(20)  # Ratings and price differ by a factor of 20 in the odds.
+# A sport can have several tests. This one has its own file.
+FILES = {"College football": "college_football"}
 Row = tuple[dict[str, Any], dict[str, Any]]
 
 
@@ -116,7 +119,7 @@ def opening_bets(rows: list[Row]) -> list[tuple[str, float]]:
 
 def evaluate(name: str, folder: Path, rehearse: bool) -> dict[str, Any]:
     sport, levels, first_day = TESTS[name]
-    data = json.loads((folder / f"{sport}.json").read_text(encoding="utf-8"))
+    data = json.loads((folder / f"{FILES.get(name, sport)}.json").read_text(encoding="utf-8"))
     games = [{k: v for k, v in g.items() if v is not None or k == "result"} for g in data["games"]]
     if rehearse and any(max(g["start_utc"][:10], g.get("local_date", "")) >= data["score_from"] for g in games):
         raise ValueError(f"{name}: a rehearsal must not read hidden games, and {folder} holds some")
@@ -239,7 +242,7 @@ def main() -> None:
                 spread = f" [{ci[0]:+.1%}, {ci[1]:+.1%}]" if ci else ""
                 print(f"  bets, {title}: {b['flat']['bets']}, return {b['flat']['roi']:+.1%}{spread}, bank 1000 -> {1000 + b['bank']['profit']:.0f}")
     for title, r in pooled.items():
-        print(f"Bets of the three tennis tests together, {title}: {r['count']}, {show('return', r)}")
+        print(f"Opening-price bets of all tests in this run, {title}: {r['count']}, {show('return', r)}")
 
 
 if __name__ == "__main__":

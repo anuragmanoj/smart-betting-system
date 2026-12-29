@@ -102,13 +102,14 @@ pub(super) struct Settings {
 }
 
 impl Settings {
-    /// The tuned settings. The two lower tennis tours have their own, used when only
-    /// that level is scored.
+    /// The tuned settings. College football and the two lower tennis tours have
+    /// their own, used when only that level is scored.
     pub fn tuned(sport: Sport, levels: Option<&BTreeSet<String>>) -> Self {
         let only = levels.filter(|l| l.len() == 1).and_then(|l| l.first());
         let name = match (sport, only.map(String::as_str)) {
             (Sport::Tennis, Some("challenger")) => "tennis_challenger",
             (Sport::Tennis, Some("itf")) => "tennis_itf",
+            (Sport::AmericanFootball, Some("college")) => "college_football",
             _ => sport.as_str(),
         };
         let all = parse_json(TUNED).expect("valid tuned.json");

@@ -21,6 +21,7 @@ from feeds.sources import fetch_games
 # First test day for each sport. About half of the priced seasons lie before it.
 SCORE_FROM = {
     "american_football": "2016-08-01",
+    "college_football": "2016-08-01",
     "basketball": "2011-08-01",
     "ice_hockey": "2011-08-01",
     "baseball": "2012-01-01",
@@ -38,6 +39,8 @@ def load(client: HttpClient, sport: str) -> tuple[list[dict[str, Any]], dict[str
 
     if sport == "american_football":
         return rename(fetch("nflverse", 1999, 2026), NFL_NAMES), {}
+    if sport == "college_football":
+        return fetch_games(client, sport="american_football", seasons=set(range(2001, 2026)), source="cfbfastr"), {}
     if sport == "soccer":
         return fetch("beat_the_bookie", 2005, 2015), {}
     if sport == "tennis":

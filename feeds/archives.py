@@ -16,14 +16,25 @@ import gzip
 import io
 import re
 from typing import Any, Iterable, Iterator
+from zoneinfo import ZoneInfo
 
 from .http_client import HttpClient, ResponseTooLargeError, UnsafeContentError
 from .rda import read_tables
 from .schema import (
-    drop_repeats, make_game, order_tennis_match, parse_decimal_odds, parse_score, sort_and_validate_games,
+    american_to_decimal, drop_repeats, make_game, order_tennis_match, parse_decimal_odds, parse_score,
+    sort_and_validate_games,
 )
 
 Game = dict[str, Any]
+
+
+def _unpack(archive: bytes, limit: int = 256 * 1024 * 1024) -> io.StringIO:
+    """Unpack a gzip file, but never more than `limit` bytes of it."""
+    with gzip.open(io.BytesIO(archive)) as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ResponseTooLargeError(f"Archive unpacks to more than {limit} bytes")
+    return io.StringIO(data.decode("utf-8"))
 
 
 def _numbered(ids: collections.Counter[str], base: str) -> str:
@@ -179,12 +190,7 @@ def fetch_beat_the_bookie(client: HttpClient, sport: str, seasons: set[int]) -> 
         "https://www.kaggle.com/api/v1/datasets/download/"
         "austro/beat-the-bookie-worldwide-football-dataset/closing_odds.csv.gz"
     )
-    limit = 256 * 1024 * 1024
-    with gzip.open(io.BytesIO(archive)) as handle:
-        data = handle.read(limit + 1)
-    if len(data) > limit:
-        raise ResponseTooLargeError("Soccer archive exceeds the size limit")
-    return parse_beat_the_bookie(io.StringIO(data.decode("utf-8")), seasons)
+    return parse_beat_the_bookie(_unpack(archive), seasons)
 
 
 # ---------------------------------------------------------------------------
@@ -420,3 +426,131 @@ def fetch_betfair_cricket(client: HttpClient, sport: str, seasons: set[int]) -> 
     for url, league in _betfair_files():
         games += parse_betfair_cricket(io.StringIO(client.get_text(url)), league)
     return sort_and_validate_games([g for g in games if int(g["local_date"][:4]) in seasons])
+
+
+# ---------------------------------------------------------------------------
+# College football since 2001: sportsdataverse/cfbfastR-data
+# ---------------------------------------------------------------------------
+
+_CFB_ZONE = ZoneInfo("America/New_York")
+_CFB = "https://raw.githubusercontent.com/sportsdataverse/cfbfastR-data/main/"
+# One bookmaker per game, never the best of several, so a simulated bet uses a price
+# that one bookmaker showed. Only the first one has opening prices.
+_CFB_BOOKS = ("5Dimes & sportbet", "Bovada")
+
+
+def _whole(raw: str | None) -> str:
+    """The lines file writes ids and seasons as 401762521.0."""
+    return (raw or "").strip().removesuffix(".0")
+
+
+def _two_way(away: float | None, home: float | None) -> tuple[float, float] | None:
+    """A pair of prices with a believable margin. Without one, a price is wrong."""
+    if away is None or home is None or not 1 < 1 / away + 1 / home < 1.12:
+        return None
+    return away, home
+
+
+def parse_cfb_lines(lines: Iterable[str]) -> dict[str, dict[str, tuple[float, float]]]:
+    """Moneylines of each game as {game id: {"open" or "close": (away, home)}}.
+
+    A row names its team only by an abbreviation, and the order of the two rows means
+    nothing. An abbreviation belongs to the team that is in nearly all of its games.
+    """
+    quotes: dict[tuple[str, str], dict[str, set[tuple[Any, Any]]]] = {}
+    sides: dict[str, tuple[str, str]] = {}
+    for row in csv.DictReader(lines):
+        if row["market_type"] != "money_line" or row["book"] not in _CFB_BOOKS:
+            continue
+        game = _whole(row["game_id"])
+        sides[game] = _whole(row["away_team_id"]), _whole(row["home_team_id"])
+        prices = american_to_decimal(row["opening_odds"]), american_to_decimal(row["odds"])
+        quotes.setdefault((game, row["book"]), {}).setdefault(row["abbr"], set()).add(prices)
+
+    seen: dict[str, set[str]] = collections.defaultdict(set)
+    for (game, _), teams in quotes.items():
+        for name in teams:
+            seen[name].add(game)
+    owner = {}
+    for name, games in seen.items():
+        team, count = collections.Counter(t for g in games for t in sides[g]).most_common(1)[0]
+        if len(games) >= 3 and count >= 0.9 * len(games):
+            owner[name] = team
+
+    found: dict[str, dict[str, tuple[float, float]]] = {}
+    for book in _CFB_BOOKS:
+        for (game, name), teams in quotes.items():
+            # Two different quotes for one side leave it unclear which one was offered.
+            if name != book or game in found or len(teams) != 2 or any(len(p) != 1 for p in teams.values()):
+                continue
+            away, home = sides[game]
+            place = {t: {away: 0, home: 1}.get(owner.get(t, "")) for t in teams}
+            known = {t: p for t, p in place.items() if p is not None}
+            # One known team settles which side the other one is.
+            if len(known) == 1 and all(owner.get(t) is None for t in teams if t not in known):
+                (one, where), = known.items()
+                known |= {t: 1 - where for t in teams if t != one}
+            if sorted(known.values()) != [0, 1]:
+                continue
+            (first,), (second,) = (teams[t] for t in sorted(known, key=known.__getitem__))
+            pairs = {"open": _two_way(first[0], second[0]), "close": _two_way(first[1], second[1])}
+            if quoted := {k: v for k, v in pairs.items() if v}:
+                found[game] = quoted
+    return found
+
+
+def parse_cfb_schedule(
+    lines: Iterable[str], prices: dict[str, dict[str, tuple[float, float]]]
+) -> list[Game]:
+    games = []
+    for row in csv.DictReader(lines):
+        home_score, away_score = parse_score(row["home_points"]), parse_score(row["away_points"])
+        home, away = row["home_team"].strip(), row["away_team"].strip()
+        start = dt.datetime.fromisoformat(row["start_date"].strip().replace("Z", "+00:00"))
+        game_id = _whole(row["game_id"])
+        if home_score is None or away_score is None or home == away or not game_id:
+            continue
+        quoted = prices.get(game_id, {})
+        away_odds, home_odds = quoted.get("close", (None, None))
+        open_away, open_home = quoted.get("open", (None, None))
+        day = start.astimezone(_CFB_ZONE).date().isoformat()
+        # An undecided kick-off time is written as midnight, so only the date counts.
+        timed = row["start_time_tbd"].strip().upper() != "TRUE"
+        games.append(
+            make_game(
+                sport="american_football",
+                league="NCAAF",
+                event_id=game_id,
+                start_utc=start.strftime("%Y-%m-%dT%H:%M:%SZ") if timed else f"{day}T00:00:00Z",
+                home=home,
+                away=away,
+                neutral=row["neutral_site"].strip().upper() == "TRUE",
+                home_score=home_score,
+                away_score=away_score,
+                result=_winner(home_score, away_score),
+                odds_home=home_odds,
+                odds_away=away_odds,
+                odds_kind="closing" if home_odds else None,
+                source="cfbfastr",
+                time_known=timed,
+                context={
+                    "local_date": day,
+                    "level": "college",
+                    "pool": "college",
+                    "stage": "regular" if row["season_type"].strip() == "regular" else "playoff",
+                    "open_home": open_home,
+                    "open_away": open_away,
+                },
+            )
+        )
+    return games
+
+
+def fetch_cfbfastr(client: HttpClient, sport: str, seasons: set[int]) -> list[Game]:
+    packed = client.get_bytes(_CFB + "betting/csv/cfb_line_odds.csv.gz")
+    prices = parse_cfb_lines(_unpack(packed))
+    games: list[Game] = []
+    for season in sorted(s for s in seasons if s >= 2001):
+        text = client.get_text(f"{_CFB}schedules/csv/cfb_schedules_{season}.csv")
+        games += parse_cfb_schedule(io.StringIO(text), prices)
+    return sort_and_validate_games(games)
