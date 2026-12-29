@@ -106,3 +106,19 @@
   - **Later fixes:** The engine was changed again after the run. On the tuning and test files of all seven sports, old and new engine give the same reports, byte for byte.
 - **Rationale:** Choosing a model on the games that score it makes luck look like skill. Questions announced in advance, one run and a correction for several tries keep the answer honest, including when the answer is that the market wins.
 - **Alternatives considered:** Cross-validation over all seasons (leaks later knowledge into earlier forecasts), or one pooled return as the only measure (far noisier than log loss, so a real edge or loss could stay invisible).
+
+## ADR-014: College football, and what must be true before prices are bought
+- **Status:** Accepted
+- **Date:** 2026-12-29
+- **Summary:** College football gets its own rating settings and its own locked test, fixed here before it is run. The data is `cfbfastr`: results since 2001, and one bookmaker's opening (2012-2019) and closing prices. Settings come from the seasons 2001-2015. The games from 2016-08-01 to the 2025 season are scored once with `research/evaluate.py`. Rules, statistics and timing are those of ADR-013.
+  - **Question 1, forecast:** Is the log loss of the blend below that of the market, at the closing and at the opening price (36 hours)?
+  - **Question 2, own information:** The same against the recalibrated market. Holm's method corrects each question across the two prices.
+  - **Question 3, money:** What do flat one-unit virtual bets return at the opening price, at an expected gain of 1% to 5%?
+  - **Gate for paid prices:** A paid month of historical prices is worth its cost only if question 2 holds at the opening price (corrected p below 0.05) and question 3 rests on at least 100 bets with a return above zero. If either fails, nothing is bought. Passing would justify the purchase, not prove a profit.
+- **Known limits:** In the last practice seasons (2014-2015) the blend placed a single bet at opening prices, so question 3 will probably stay open and the gate will probably fail. Before this was written, one idea without ratings (bet where another bookmaker pays more than Pinnacle's margin-free price) was tried on every season to 2020, test seasons included, and lost. No rating was scored on a test game. The archive does not say when its opening and closing prices were taken.
+- **Outcome:** Run once on 2026-12-29 at revision `2575c0f`. The tables are in the README.
+  - **Questions 1 and 2:** Not shown at either price. The ratings change the log loss of the recalibrated market by less than 0.0001 (-0.0004 to +0.0004 at closing, -0.0006 to +0.0006 at opening prices).
+  - **Question 3:** Open. 6 bets, return -21%.
+  - **Gate:** Failed on both parts. No prices were bought.
+- **Rationale:** More prices cannot help a model that finds no bets at the prices already here. College football has many teams and few experts, so free prices of that sport are the cheapest place to look for an edge first.
+- **Alternatives considered:** Buying first and testing afterwards (pays for an answer that free data can give), or scoring the NBA, NHL and MLB again (ADR-013 has used those games up).

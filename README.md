@@ -199,6 +199,19 @@ Model, settings and betting rules were frozen in revision `ce37abb`. They were t
 - In the last practice year the same rules returned +9.1% on 532 bets (`evaluate.py --rehearse`). That is how much better a model can look on seasons it was built with.
 - Real bets would probably do worse: the archived opening prices carry no time stamp, and bookmakers accept only small stakes on lower tennis events.
 
+### College football, and why no prices were bought
+
+[ADR-014](DECISIONS.md) fixed this test before it was run, once, at revision `2575c0f`. The settings come from the seasons 2001-2015. [college_test.json](research/results/college_test.json) holds all numbers. As above, the last column is in thousandths of log loss.
+
+| Price | Seasons | Priced games | Log loss: ratings | Log loss: market | Added by the ratings (thousandths) |
+| --- | --- | ---: | ---: | ---: | --- |
+| closing | 2016-2025 | 7,153 | 0.530 | 0.509 | +0.00 (-0.38 to +0.36) |
+| opening | 2016-2019 | 3,364 | 0.482 | 0.471 | +0.01 (-0.55 to +0.57) |
+
+- The ratings add nothing to the bookmaker's price. At opening prices they found 6 bets, which lost 21%. Too few to mean anything.
+- The gate for a paid month of historical prices needed a gain at opening prices and at least 100 bets with a positive return. Both failed, so nothing was bought. [`feeds.old_prices`](feeds/README.md) can download such prices if a later model passes. Its tests use made-up answers. The vendor's published sample was read with it once by hand. It has never fetched a real price.
+- The ratings still forecast much better than Elo: 0.499 against 0.575 on 8,635 games.
+
 ## Verified Benchmark Summary
 
 Fixed synthetic workload (`20` teams, `1,000` historical matches MLE fit, `500` fixture 1X2 predictions, `500` virtual Kelly simulation events) on `macOS-27.2.1-arm64-arm-64bit`, Python `3.12.7` (see [benchmarks/results/README.md](benchmarks/results/README.md)):

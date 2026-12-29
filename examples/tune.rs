@@ -16,8 +16,9 @@ type Settings = Vec<Setting>;
 // Smaller gains are noise, and chasing them lets a setting drift without limit.
 const MIN_GAIN: f64 = 0.00005;
 
-fn check_from(sport: Sport) -> &'static str {
+fn check_from(sport: Sport, levels: &[&str]) -> &'static str {
     match sport {
+        Sport::AmericanFootball if levels == ["college"] => "2014-08-01",
         Sport::AmericanFootball => "2012-08-01",
         Sport::Basketball | Sport::IceHockey => "2009-08-01",
         Sport::Baseball => "2010-01-01",
@@ -196,7 +197,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     if let Value::Object(root) = &mut input {
         root.insert("config".into(), parse_json(r#"{"result_lag_hours":5}"#)?);
     }
-    let data = Training::new(&input, sport, &levels, (!all).then(|| check_from(sport)))?;
+    let data = Training::new(
+        &input,
+        sport,
+        &levels,
+        (!all).then(|| check_from(sport, &levels)),
+    )?;
     drop(input);
     let start = starting_settings(sport);
     // Bayesian information criterion: what each extra number must add to the log

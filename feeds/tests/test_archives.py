@@ -10,6 +10,8 @@ from feeds.archives import (
     parse_bet_better,
     parse_betfair_cricket,
     parse_bigfour,
+    parse_cfb_lines,
+    parse_cfb_schedule,
     parse_valuebetennis,
 )
 from feeds.history import join
@@ -213,6 +215,59 @@ class CricketTests(unittest.TestCase):
         self.assertEqual((row["home"], row["odds_home"], row["home_score"]), ("Greens", 1.5, 124))
         self.assertEqual((row["venue"], row["neutral"]), ("Oval", False))
         self.assertEqual(join(priced, [result | {"league": "BBL"}], by="winner")[1], 0)
+
+
+class CollegeFootballTests(unittest.TestCase):
+    HEAD = "game_id,season,market_type,abbr,odds,opening_odds,book,home_team_id,away_team_id"
+    BOOK = "5Dimes & sportbet"
+
+    def lines(self, game: int, away: tuple[str, str, str], home: tuple[str, str, str], ids: str, book: str = BOOK) -> list[str]:
+        """Rows of one game, the home side first."""
+        return [f"{game}.0,2030.0,money_line,{name},{close},{opened},{book},{ids}" for name, close, opened in (home, away)]
+
+    def history(self) -> list[str]:
+        """Enough games to learn that OAK is team 1 and ELM is team 2."""
+        rows = [self.HEAD]
+        for n in range(3):
+            rows += self.lines(10 + n, ("OAK", "120", ""), (f"X{n}", "-140", ""), f"{50 + n},1")
+            rows += self.lines(20 + n, ("ELM", "120", ""), (f"Y{n}", "-140", ""), f"{60 + n},2")
+        return rows
+
+    def test_prices_follow_the_team_and_not_the_row_order(self) -> None:
+        rows = self.history() + self.lines(1, ("OAK", "200", "150"), ("ELM", "-250", "-170"), "2,1")
+        prices = parse_cfb_lines(rows)
+        self.assertEqual(prices["1"], {"open": (2.5, 1.5882), "close": (3.0, 1.4)})
+        self.assertEqual(prices, parse_cfb_lines(rows[:1] + rows[:0:-1]))
+        # A side seen once is known from its opponent.
+        self.assertEqual(prices["10"]["close"], (2.2, 1.7143))
+
+    def test_unclear_prices_are_left_out(self) -> None:
+        unclear = {
+            2: self.lines(2, ("OAK", "200", ""), ("ELM", "210", ""), "2,1"),  # no margin
+            3: self.lines(3, ("OAK", "200", ""), ("ELM", "-250", ""), "2,1") * 2 + self.lines(3, ("OAK", "300", ""), ("ELM", "-250", ""), "2,1"),
+            4: self.lines(4, ("AAA", "200", ""), ("BBB", "-250", ""), "8,9"),  # nobody known
+            5: self.lines(5, ("OAK", "200", ""), ("ELM", "-250", ""), "2,1", "Some other book"),
+        }
+        both = self.lines(6, ("OAK", "300", ""), ("ELM", "-400", ""), "2,1", "Bovada") + self.lines(6, ("OAK", "200", ""), ("ELM", "-250", ""), "2,1")
+        second = self.lines(7, ("OAK", "300", ""), ("ELM", "-400", ""), "2,1", "Bovada")
+        prices = parse_cfb_lines(self.history() + both + second)
+        self.assertEqual((prices["6"]["close"], prices["7"]["close"]), ((3.0, 1.4), (4.0, 1.25)))
+        prices = parse_cfb_lines(self.history() + sum(unclear.values(), []))
+        self.assertFalse(prices.keys() & {str(n) for n in unclear})
+
+    def test_schedule_rows_become_games(self) -> None:
+        head = "game_id,season_type,start_date,start_time_tbd,neutral_site,home_team,home_points,away_team,away_points"
+        rows = [
+            head,
+            "1,regular,2030-09-02T01:30:00.000Z,FALSE,FALSE,Elm State,21,Oak Tech,24",
+            "2,postseason,2030-12-30T05:00:00.000Z,TRUE,TRUE,Elm State,3,Ash,0",
+            "3,regular,,FALSE,FALSE,Elm State,NA,Ash,NA",
+        ]
+        first, second = parse_cfb_schedule(rows, {"1": {"open": (2.5, 1.5882)}, "2": {"close": (3.0, 1.4)}})
+        self.assertEqual((first["result"], first["start_utc"], first["local_date"]), ("away", "2030-09-02T01:30:00Z", "2030-09-01"))
+        self.assertEqual((first["open_home"], first["open_away"], first["odds_home"], first["odds_kind"]), (1.5882, 2.5, None, None))
+        self.assertEqual((second["odds_home"], second["odds_away"], second["odds_kind"]), (1.4, 3.0, "closing"))
+        self.assertEqual((second["stage"], second["neutral"], second["start_utc"], second["time_known"]), ("playoff", True, "2030-12-30T00:00:00Z", False))
 
 
 if __name__ == "__main__":
