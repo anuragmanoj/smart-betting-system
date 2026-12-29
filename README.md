@@ -24,13 +24,14 @@ src/
 examples/
   tune.rs           # Searches the settings in src/backtest/tuned.json
 feeds/              # Optional downloader for results, prices and headlines
-research/           # Data sets, plain Python reference model and the hidden test
+research/           # Data sets, plain Python reference model, the hidden test and its results
 python/
   smart_betting_adapter.py  # Thin stdlib subprocess wrapper
 tests/
   determinism.rs    # Determinism, tau bounds, devig monotonicity, Kelly edge cases
   cli_smoke.rs      # End-to-end CLI round-trip and safety-rejection tests
   backtest.rs       # Chronology, model, matched scores, virtual ledger and guard tests
+  adversarial.rs    # Hostile and malformed input
 benchmarks/
   bench.py          # Pure-Python baseline vs Rust subprocess benchmark harness
   results/          # Measured JSON and Markdown reports
@@ -121,14 +122,14 @@ Each entry of `by_sport` runs with its own starting bankroll. `overall` replays 
 
 ### Ratings that know their own uncertainty
 
-`"model": "ratings"` replaces Elo with one model for all sports. Each team, starting quarterback or pitcher, and player on a surface has a strength **and** a measure of how sure we are of it. A result moves the uncertain ones most. Once a game is over, its closing price also teaches the ratings. A game's own price never reaches its own rating forecast.
+`"model": "ratings"` replaces Elo with one model for all sports. Each team, starting quarterback or pitcher, and player on a surface has a strength **and** a measure of how sure we are of it. A result moves the uncertain ones most. Once a game is over, its last price before the start serves as a second clue to how strong both sides are. A game's own price never reaches its own rating forecast.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `model` | `"elo"` | `"ratings"` switches to the model above, with the settings in `src/backtest/tuned.json` |
 | `ratings` | tuned | Change single settings: `{"tennis": {"noise": 0.6}}` |
 | `score_from` | first game | First UTC date that counts. Earlier games only teach. |
-| `levels` | all | Levels that count, such as `["itf"]`. All others still teach. |
+| `levels` | all | Competition levels that count, such as `["itf"]` (the `level` field of a game). All others still teach. |
 | `result_lag_hours` | 0 | Hours after the start before a result may be used |
 | `report_blend` | false | Also score a blend of model and market |
 | `bet_with` | `"model"` | `"blend"`, or `"market"` for the recalibrated market alone |
@@ -138,7 +139,7 @@ Each entry of `by_sport` runs with its own starting bankroll. `overall` replays 
 The report then adds:
 
 - `recalibrated`: the market's own forecast, stretched or shrunk to fit earlier games. `blend` adds the ratings to it. Both are refitted on fixed dates, 30 days apart, from results known by then.
-- `comparisons`: mean log loss of one forecast minus the other, with a 95% interval from whole UTC days. **`blend_vs_recalibrated` below zero is what the ratings add.** `blend_vs_market` also counts the correction of a general bias in the prices.
+- `comparisons`: mean log loss of one forecast minus the other, with a 95% interval from whole UTC days. **`blend_vs_recalibrated` below zero is what the ratings add.** `blend_vs_market` also includes the gain from correcting prices that are generally too sure or not sure enough.
 - `flat`: the same bets with one unit each, so a few large stakes cannot decide the result. `days` counts the different days behind the interval.
 - `closing_value`: with `bet_at: "open"`, the bet's price against the margin-free closing price.
 
@@ -169,7 +170,7 @@ The market forecast better than the model in every sport, so this Elo baseline h
 
 ### Hidden test
 
-Model, settings and betting rules were frozen in revision `ce37abb`. They were then scored once, on seasons no new model had seen. [ADR-013](DECISIONS.md) holds the rules, [hidden_test.json](research/results/hidden_test.json) all numbers. Lower log loss is better. The last column shows what the ratings add to the market price, in thousandths of log loss with a 95% interval. Below zero helps, and bold still holds after correcting for 12 comparisons.
+Model, settings and betting rules were frozen in revision `ce37abb`. They were then scored once, on seasons no new model had seen. [ADR-013](DECISIONS.md) holds the rules, [hidden_test.json](research/results/hidden_test.json) all numbers. Lower log loss is better. The last column shows what the ratings add to the market price, in thousandths of log loss with a 95% interval. Below zero helps. Bold results still hold after Holm's correction for making 12 comparisons at once.
 
 | Test | Price | Seasons | Priced games | Log loss: ratings | Log loss: market | Added by the ratings |
 | --- | --- | --- | ---: | ---: | ---: | --- |
@@ -177,7 +178,7 @@ Model, settings and betting rules were frozen in revision `ce37abb`. They were t
 | NBA | closing | 2011-2026 | 11,810 | 0.602 | 0.588 | +0.02 (-0.10 to +0.15) |
 | NHL | closing | 2011-2016 | 5,633 | 0.675 | 0.672 | +0.01 (-0.01 to +0.03) |
 | MLB | closing | 2012-2016 | 12,136 | 0.679 | 0.676 | +0.02 (-0.02 to +0.06) |
-| Soccer | closing | 2011-2015 | 32,678 | 1.016 | 1.009 | +0.02 (0.00 to +0.03) |
+| Soccer | closing | 2011-2015 | 32,678 | 1.016 | 1.009 | +0.02 (-0.00 to +0.03) |
 | Cricket | closing | 2020-2026 | 638 | 0.680 | 0.670 | -0.04 (-0.20 to +0.12) |
 | Tennis main tour | closing | 2024-2026 | 19,882 | 0.595 | 0.590 | -0.07 (-0.19 to +0.06) |
 | Tennis main tour | opening | 2024-2026 | 20,835 | 0.595 | 0.592 | **-0.51 (-0.76 to -0.26)** |
@@ -195,7 +196,7 @@ Model, settings and betting rules were frozen in revision `ce37abb`. They were t
 
 - **There is no evidence that this makes money.** The main interval includes zero. Measured against the fair closing price, the bets were worth +0.4% on the main tour, -1.5% on the Challenger tour and -3.8% on the ITF tour. A lasting edge usually shows a clear plus there.
 - The new ratings forecast better than Elo in all nine tests. In tennis they add a little to opening prices. No gain could be shown at closing prices or in the other six sports.
-- In the last practice year the same rules returned +9.1% on 532 bets. That is how much better a model can look on seasons it was built with.
+- In the last practice year the same rules returned +9.1% on 532 bets (`evaluate.py --rehearse`). That is how much better a model can look on seasons it was built with.
 - Real bets would probably do worse: the archived opening prices carry no time stamp, and bookmakers accept only small stakes on lower tennis events.
 
 ## Verified Benchmark Summary
