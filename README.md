@@ -155,18 +155,18 @@ Development tools, not part of the engine:
 
 The optional [`feeds`](feeds/README.md) package downloads results and odds in the format the `backtest` command reads. It is separate from the engine, which stays offline. It also fetches news headlines, which no model uses yet. The only news the ratings see is who starts as quarterback or pitcher.
 
-First run, with settings chosen before looking at results (quarter Kelly, 2% stake cap, 3% minimum edge, 100-game warm-up per league):
+First run at revision `aec4e3f`, with settings chosen before looking at results (quarter Kelly, 2% stake cap, 3% minimum edge, 100-game warm-up per league):
 
 | Sport | Bets | ROI | 95% interval | Log loss: model | Log loss: market |
 | --- | ---: | ---: | --- | ---: | ---: |
 | American football | 554 | -9.9% | -22.3% to 3.4% | 0.639 | 0.604 |
-| Baseball | 1,646 | -1.1% | -6.6% to 4.7% | 0.684 | 0.677 |
+| Baseball | 1,646 | -1.1% | -6.6% to 4.7% | 0.683 | 0.677 |
 | Basketball | 1,008 | -7.8% | -18.6% to 2.5% | 0.621 | 0.582 |
 | Ice hockey | 937 | -8.6% | -17.4% to 0.4% | 0.673 | 0.654 |
 | Soccer | 6,665 | -14.4% | -27.2% to -2.6% | 1.029 | 0.982 |
-| Tennis | 3,965 | -7.9% | -14.6% to -1.1% | 0.658 | 0.595 |
+| Tennis | 3,965 | -7.9% | -14.6% to -1.1% | 0.658 | 0.594 |
 
-The market forecast better than the model in every sport, so this Elo baseline has no demonstrated edge. Cricket had results but no free odds. Odds covered one season, except American football with three.
+The market forecast better than the model in every sport, so this Elo baseline has no demonstrated edge. Cricket had results but no free odds. Odds covered one season, except American football with three. Later corrections to the timing change these numbers slightly.
 
 ### Hidden test
 
