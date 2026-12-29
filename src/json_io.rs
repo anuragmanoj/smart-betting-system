@@ -19,6 +19,10 @@ pub const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 /// Maximum permitted total JSON value nodes allocated during a single parse.
 pub const MAX_JSON_NODES: usize = 1_500_000;
 
+/// Payload limits for backtests only: several seasons of tennis need about 200 MB and 11 million nodes.
+pub const MAX_BACKTEST_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_BACKTEST_NODES: usize = 16_000_000;
+
 /// Maximum permitted item count for decoded match, fixture, and simulation event arrays.
 pub const MAX_DECODE_ITEMS: usize = 100_000;
 
@@ -45,6 +49,12 @@ impl fmt::Display for JsonError {
 }
 
 impl std::error::Error for JsonError {}
+
+impl From<DomainError> for JsonError {
+    fn from(error: DomainError) -> Self {
+        Self(error.to_string())
+    }
+}
 
 impl JsonValue {
     /// Return object map reference if this value is an object.
@@ -173,15 +183,25 @@ fn write_escaped_string(s: &str, out: &mut String) {
 
 /// Parse a JSON document enforcing `MAX_JSON_BYTES`, `MAX_JSON_DEPTH`, and finite numeric values.
 pub fn parse_json(input: &str) -> Result<JsonValue, JsonError> {
-    if input.len() > MAX_JSON_BYTES {
+    parse_json_within(input, MAX_JSON_BYTES, MAX_JSON_NODES)
+}
+
+/// Like `parse_json`, with the caller's own limits on bytes and value nodes.
+pub fn parse_json_within(
+    input: &str,
+    max_bytes: usize,
+    max_nodes: usize,
+) -> Result<JsonValue, JsonError> {
+    if input.len() > max_bytes {
         return Err(JsonError(format!(
-            "JSON input exceeds safety limit of {MAX_JSON_BYTES} bytes"
+            "JSON input exceeds safety limit of {max_bytes} bytes"
         )));
     }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
         nodes: 0,
+        max_nodes,
     };
     parser.skip_ws();
     let val = parser.parse_value(0)?;
@@ -199,6 +219,7 @@ struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     nodes: usize,
+    max_nodes: usize,
 }
 
 impl<'a> Parser<'a> {
@@ -234,9 +255,10 @@ impl<'a> Parser<'a> {
             return Err(JsonError("maximum nesting depth exceeded".to_owned()));
         }
         self.nodes += 1;
-        if self.nodes > MAX_JSON_NODES {
+        if self.nodes > self.max_nodes {
             return Err(JsonError(format!(
-                "JSON node count exceeds safety limit of {MAX_JSON_NODES}"
+                "JSON node count exceeds safety limit of {}",
+                self.max_nodes
             )));
         }
         self.skip_ws();
@@ -412,7 +434,9 @@ impl<'a> Parser<'a> {
             self.skip_ws();
             self.expect(b':')?;
             let val = self.parse_value(depth)?;
-            map.insert(key, val);
+            if map.insert(key, val).is_some() {
+                return Err(JsonError("duplicate JSON object key".into()));
+            }
             self.skip_ws();
             match self.peek() {
                 Some(b',') => {
@@ -490,13 +514,16 @@ impl<'a> Parser<'a> {
     }
 }
 
-fn req<'a>(obj: &'a BTreeMap<String, JsonValue>, key: &str) -> Result<&'a JsonValue, JsonError> {
+pub(crate) fn req<'a>(
+    obj: &'a BTreeMap<String, JsonValue>,
+    key: &str,
+) -> Result<&'a JsonValue, JsonError> {
     obj.get(key)
         .ok_or_else(|| JsonError(format!("missing required field '{key}'")))
 }
 
 fn map_domain<T>(res: Result<T, DomainError>) -> Result<T, JsonError> {
-    res.map_err(|e| JsonError(e.to_string()))
+    res.map_err(JsonError::from)
 }
 
 fn to_u32(val: &JsonValue, field: &str) -> Result<u32, JsonError> {
@@ -696,6 +723,11 @@ pub fn decode_sim_events(val: &JsonValue) -> Result<Vec<SimEvent>, JsonError> {
             draw: req(p_obj, "draw")?.as_f64()?,
             away: req(p_obj, "away")?.as_f64()?,
         };
+        if let Some(JsonValue::String(kind)) = obj.get("odds_kind") {
+            if kind == "fair" {
+                return Err(JsonError("margin-free prices cannot fund a bet".into()));
+            }
+        }
         let o_obj = req(obj, "odds")?.as_object()?;
         let odds = MarketOdds {
             home: req(o_obj, "home")?.as_f64()?,
@@ -806,6 +838,10 @@ mod tests {
         let deep = "[".repeat(MAX_JSON_DEPTH + 2) + &"]".repeat(MAX_JSON_DEPTH + 2);
         assert!(parse_json(&deep).is_err());
         assert!(parse_json("123 456").is_err());
+        // Seven bytes and four values: the array and its three numbers.
+        assert!(parse_json_within("[1,2,3]", 7, 4).is_ok());
+        assert!(parse_json_within("[1,2,3]", 6, 4).is_err());
+        assert!(parse_json_within("[1,2,3]", 7, 3).is_err());
         assert!(parse_json(r#""\uD800""#).is_err());
         assert!(parse_json("1e500").is_err());
         assert!(JsonValue::Number(f64::NAN).to_json_string().is_err());

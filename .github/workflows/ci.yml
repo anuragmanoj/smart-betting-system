@@ -31,6 +31,8 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked || cargo test
+      - name: Feed tests
+        run: python3 -m unittest discover -s feeds/tests
       - name: Python smoke check
         if: hashFiles('tests/**/*.py') != ''
         run: |

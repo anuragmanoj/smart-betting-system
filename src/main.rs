@@ -1,4 +1,4 @@
-//! Local stdin/stdout JSON CLI for the simulation-only Dixon-Coles & Kelly engine.
+//! Local stdin/stdout JSON CLI for simulation-only sports forecasting.
 
 #![forbid(unsafe_code)]
 
@@ -12,8 +12,8 @@ use smart_betting_system::dixon_coles::{
 };
 use smart_betting_system::json_io::{
     decode_fit_config, decode_fixtures, decode_matches, decode_params, decode_sim_config,
-    decode_sim_events, encode_fit_result, encode_probs, encode_sim_summary, parse_json, JsonValue,
-    MAX_JSON_BYTES,
+    decode_sim_events, encode_fit_result, encode_probs, encode_sim_summary, parse_json,
+    parse_json_within, JsonValue, MAX_BACKTEST_BYTES, MAX_BACKTEST_NODES, MAX_JSON_BYTES,
 };
 
 fn read_stdin_bounded(limit_bytes: usize) -> Result<String, String> {
@@ -109,17 +109,25 @@ fn run(args: &[String]) -> Result<String, String> {
     let cmd = args
         .get(1)
         .map(String::as_str)
-        .ok_or_else(|| "usage: smart-betting-system <fit|predict|simulate>".to_owned())?;
+        .ok_or_else(|| "usage: smart-betting-system <fit|predict|simulate|backtest>".to_owned())?;
     if args.len() > 2 {
         return Err("unexpected extra arguments; pass JSON payload on stdin".to_owned());
     }
-    let input = read_stdin_bounded(MAX_JSON_BYTES)?;
+    let input = read_stdin_bounded(if cmd == "backtest" {
+        MAX_BACKTEST_BYTES
+    } else {
+        MAX_JSON_BYTES
+    })?;
     match cmd {
         "fit" => run_fit(&input),
         "predict" => run_predict(&input),
         "simulate" => run_simulate(&input),
+        "backtest" => parse_json_within(&input, MAX_BACKTEST_BYTES, MAX_BACKTEST_NODES)
+            .and_then(|value| smart_betting_system::backtest::run(&value))
+            .and_then(|report| report.to_json_string())
+            .map_err(|e| e.to_string()),
         other => Err(format!(
-            "unknown subcommand '{other}' (expected fit, predict, or simulate)"
+            "unknown subcommand '{other}' (expected fit, predict, simulate, or backtest)"
         )),
     }
 }

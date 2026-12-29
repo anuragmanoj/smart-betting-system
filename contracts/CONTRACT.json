@@ -57,6 +57,20 @@
       "repro_cmd": "python3 benchmarks/bench.py --verify",
       "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release && python3 benchmarks/bench.py --verify",
       "passes": true
+    },
+    {
+      "id": "multi-sport-models",
+      "title": "Seven-sport walk-forward virtual backtest and paired market scores",
+      "repro_cmd": "cargo test --test backtest",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release",
+      "passes": true
+    },
+    {
+      "id": "ratings-and-hidden-test",
+      "title": "Ratings with uncertainty, market blend and one hidden test per sport",
+      "repro_cmd": "python3 -m pytest -q feeds",
+      "verify_cmd": "cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release && ruff check . && python3 -m pytest -q",
+      "passes": true
     }
   ],
   "performance_target": {
