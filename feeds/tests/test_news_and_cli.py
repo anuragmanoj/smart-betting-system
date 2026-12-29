@@ -142,7 +142,8 @@ class CliOfflineTests(unittest.TestCase):
             catalogue = json.loads(buf.getvalue())
             self.assertGreaterEqual(len(catalogue["adapters"]), 8)
 
-            with mock.patch("feeds.cli.HttpClient", side_effect=build_mock_client):
+            client = mock.patch("feeds.cli.HttpClient", side_effect=build_mock_client)
+            with client, mock.patch("sys.stdout", io.StringIO()):
                 rc_fetch = main(["fetch", "--sport", "nfl", "--seasons", "2023-2025", "--out", str(games_out)])
                 rc_news = main(["news", "--sport", "nba", "--source", "espn_rss", "--out", str(news_out)])
 
